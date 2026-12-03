@@ -1,0 +1,20 @@
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "PIE", "RET", "PTH", "PGH", "RUF", "PL", "BLE", "ERA", "TID", "S"]
+ignore = ["PLR2004", "S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "PLR"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"requests.get".msg = "Use the project HTTP client wrapper so calls get timeouts and retries."
+
+[tool.basedpyright]
+typeCheckingMode = "strict"
+reportUnnecessaryTypeIgnoreComment = "error"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-q"]

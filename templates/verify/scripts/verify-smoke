@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+ARTIFACTS_DIR="${CHECK_ARTIFACTS_DIR:-.checks/artifacts/verify-smoke}"
+mkdir -p "$ARTIFACTS_DIR"
+
+if [ ! -f "docs/feature-map.md" ]; then
+  printf '%s\n' "verify-smoke: missing docs/feature-map.md; seed the feature map before running runtime verification." >&2
+  exit 1
+fi
+
+if [ -n "${VERIFY_SMOKE_CMD:-}" ]; then
+  sh -c "$VERIFY_SMOKE_CMD"
+fi
+
+cat > "$ARTIFACTS_DIR/smoke-summary.txt" <<EOF
+verify-smoke: passed
+feature_map: docs/feature-map.md
+artifacts_dir: $ARTIFACTS_DIR
+evidence_formats: .png, .webp, .mp4, .webm (write screenshots and recordings into $ARTIFACTS_DIR)
+EOF

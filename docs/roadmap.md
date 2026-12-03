@@ -1,31 +1,19 @@
-# Roadmap & Pre-Release Backlog
+# Roadmap
 
-Tracked gaps and bugs to address before opening `agent-ready` publicly.
+## Completed in v0.2
 
-## Known Bugs to Fix
+- **Artifact serving in `--ui` mode & stale artifact cleanup (`kit/scripts/check`):** `serve_ui` serves `.checks/` and allowlisted repo-relative verification artifacts with path-traversal protection, and `evaluate_check` clears `.checks/artifacts/<check_id>/` before each run.
+- **Visual Mermaid statecharts (`kit/scripts/check`):** `.mmd`/`.mermaid` artifacts render visually in `.checks/report.html` alongside source fallback.
+- **Go & Rust hardening (`bin/agent-ready`):** Go canaries live in an isolated `agent_ready_canary` subpackage with non-empty `go-test` expectations; `golangci-lint` is pinned and verified inside a temp dir in CI; Rust supports virtual workspaces (`--workspace` + member canary detection).
+- **Monorepo markdown guard (`kit/scripts/checks/no-unsolicited-markdown`):** allows standard documentation filenames (`README.md`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`) inside nested package directories.
+- **Enforced baseline-debt ratchet (`kit/scripts/checks/baseline-ratchet`):** tracks suppression/baseline files and fails if debt grows.
+- **Portable verification & formal templates (`templates/`, `references/verification.md`):** bundled `template:verify` and `template:formal` scaffolds plus a dedicated verification reference guide.
+- **Modular CLI & multi-harness support (`bin/agent-ready`):** added `list`, `add`, `doctor`, `--with-configs`, `--harness`, `--no-ci`, `--no-hooks`, Cursor `.cursor/rules/agent-ready.mdc`, and starter `presets/`.
+- **MIT License & repo polish:** added `LICENSE` and portable skill paths.
 
-1. **Serve verification artifacts in `--ui` mode (`kit/scripts/check`):**
-   `serve_ui`'s `do_GET` currently returns `report.html` for all paths other than `/api/state`, which breaks `<img src>`, `<video src>`, and artifact links under `scripts/check --ui`. Serve `.checks/` and allowlisted repo-relative artifact paths safely with proper MIME types and path-traversal protection.
-2. **Clear stale artifacts before each check run (`kit/scripts/check`):**
-   `evaluate_check` should create and clean `.checks/artifacts/<check_id>/` before executing a check so stale screenshots/videos/diagrams from previous runs never leak into the current report.
-3. **Render Mermaid statecharts visually (`kit/scripts/check`):**
-   `.mmd`/`.mermaid` artifacts currently render as raw `<pre>` blocks in `report.html`. Render Mermaid diagrams visually (or support embedded `.html`/`.svg` statecharts alongside source fallback).
-4. **Harden Go and Rust starter configs (`bin/agent-ready`):**
-   - Give `go-test` a non-empty `expect` string and avoid `package main` collisions in Go library repos (e.g., detect root package name or place canary in an isolated package).
-   - Pin `golangci-lint` in generated GitHub Actions CI instead of `@latest` (and handle v2 module path).
-   - Verify Go and Rust canaries against real sample repos in `tests/test_kit.py` when toolchains are available.
-5. **Avoid monorepo false positives in `no-unsolicited-markdown` (`kit/scripts/checks/no-unsolicited-markdown`):**
-   Allow standard filenames (`README.md`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`) in nested package directories (e.g., `packages/*/README.md`) instead of only at repo root.
+## Future Work
 
-## Deeper Hardening
-
-1. **Enforced baseline-debt ratchet:**
-   Add a check (or built-in `scripts/check` metric) that tracks baseline sizes (`eslint-suppressions.json`, `.swiftlint.baseline`, basedpyright baseline, legacy comment counts), fails if a baseline grows, and surfaces burn-down progress in `report.html`.
-2. **Self-contained / synced verification & formal skills:**
-   Ensure `SKILL.md` doesn't depend on stale local `pstack` checkouts — either bundle lightweight portable verification/formal/statechart templates or provide a clean setup/sync command for `pstack` skills (`create-verification-skill`, `create-formal-verification-skill`, `statechart`).
-3. **Multi-harness hook parity:**
-   Explore safe, non-invasive hook/guard wiring for Cursor, Codex, and other harnesses alongside Claude Code (`guard-git`, turn-end check), while keeping `.githooks` + CI as the universal backstop.
-4. **End-to-end fixture validation:**
-   Add end-to-end smoke tests exercising `agent-ready init` + `scripts/check ci` + `scripts/check --canary` + `scripts/check --ui` across real minimal repos (TS, Python, Go, Rust) in CI.
-5. **Open-source polish:**
-   Pick and add a `LICENSE`, add `npx skills add` compatibility metadata if needed, and dogfood `agent-ready` on this repository itself.
+- **Native Cursor/Codex pre-tool hook integration:** wire equivalent `guard-git` and turn-end checks natively for Cursor and Codex once their hook APIs stabilize, while keeping `.githooks` and CI as the universal backstop.
+- **Package manager distribution:** distribute `agent-ready` via `brew`, `uv tool install`, and `npx` alongside the git-clone skill installation.
+- **Additional stack presets:** expand `presets/` and stack auto-detection with strict starter configurations for Java/Kotlin (Maven/Gradle), Ruby, C/C++ (CMake), and Elixir.
+- **CI end-to-end fixture matrix:** run end-to-end smoke checks (`init` + `scripts/check ci` + `--canary` + `--ui`) across live Node, Python, Go, and Rust toolchains in CI.

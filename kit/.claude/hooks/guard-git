@@ -57,7 +57,7 @@ def sets_hooks_path(call: Call) -> bool:
     lowered = [a.lower() for a in call.args]
     if call.sub != "config" or "core.hookspath" not in lowered:
         return False
-    return lowered.index("core.hookspath") < len(lowered) - 1 or "--unset" in lowered
+    return lowered.index("core.hookspath") < len(lowered) - 1 or any(a.startswith("--unset") for a in lowered)
 
 
 VERIFYING = ("commit", "merge", "rebase", "cherry-pick", "am", "push")
@@ -88,8 +88,14 @@ def main() -> int:
         payload = json.load(sys.stdin)
     except json.JSONDecodeError:
         return 0
-    tool_input = cast("dict[str, object]", payload).get("tool_input") if isinstance(payload, dict) else None
-    command = str(cast("dict[str, object]", tool_input).get("command", "")) if isinstance(tool_input, dict) else ""
+    command = ""
+    if isinstance(payload, dict):
+        data = cast("dict[str, object]", payload)
+        tool_input = data.get("tool_input")
+        if isinstance(tool_input, dict):
+            command = str(cast("dict[str, object]", tool_input).get("command", ""))
+        elif "command" in data:
+            command = str(data.get("command", ""))
     for tokens in simple_commands(command):
         found = git_invocation(tokens)
         reason = verdict(*found) if found else None

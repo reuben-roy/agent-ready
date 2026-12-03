@@ -1,8 +1,10 @@
 # Stack configuration
 
-`agent-ready init` writes the registry entries and CI steps. This file holds what init cannot decide: the tool configs that make each check strict. Install every tool as a pinned dev dependency so local runs and CI use the same version.
+`agent-ready init` writes the registry entries and CI steps. This file holds what init cannot decide: the tool configs that make each check strict. Ready-to-edit starter configs live in `presets/` (`ts`, `python`, `go`, `rust`, `swift`, `universal`). Run `agent-ready init --with-configs` to copy matching configs during setup, or install one directly with `agent-ready add preset:<stack>` (for example `agent-ready add preset:ts` or `agent-ready add preset:universal`). Install every tool as a pinned dev dependency so local runs and CI use the same version.
 
 ## TypeScript and JavaScript
+
+Starter configs: `presets/ts/tsconfig.json`, `presets/ts/eslint.config.js`, `presets/ts/.prettierrc.json`, `presets/ts/knip.json`.
 
 Install: `typescript eslint @eslint/js typescript-eslint @eslint-community/eslint-plugin-eslint-comments prettier knip vitest` as dev dependencies.
 
@@ -78,9 +80,11 @@ Banned APIs: `no-restricted-imports` and `no-restricted-syntax` entries whose `m
 ],
 ```
 
-Boundaries (directory-structure-as-context): mirror runtime/trust boundaries directly in folder names (`src/client/` vs `src/server/`, `src/main/` vs `src/renderer/`, `src/domain/` vs `src/infra/`). A single-package rule fits ESLint `no-restricted-imports` with a message naming the allowed path (add it to `eslint`'s `rules` with layer `boundary`). For example, a browser library bans Node builtins under `src/` with `paths` built from `node:module`'s `builtinModules` (bare and `node:` forms). Use `dependency-cruiser` (`depcruise src --config .dependency-cruiser.cjs`) for directional walls between internal layers; its `forbidden` rules carry a `comment` naming the allowed path. For browser, worker and Electron entry points, `~/.agents/skills/merge-ready/references/runtime-boundaries.md` describes `check-browser-boundary`.
+Boundaries (directory-structure-as-context): mirror runtime/trust boundaries directly in folder names (`src/client/` vs `src/server/`, `src/main/` vs `src/renderer/`, `src/domain/` vs `src/infra/`). Enforce them with `scripts/checks/boundary` (configured in `.checks-boundaries.json`), ESLint `no-restricted-imports` with a message naming the allowed path (layer `boundary`), or `dependency-cruiser` (`depcruise src --config .dependency-cruiser.cjs`) whose `forbidden` rules carry a `comment` naming the allowed path. For example, a browser library bans Node builtins under `src/` with `paths` built from `node:module`'s `builtinModules` (bare and `node:` forms) or bans `node:` / `fs` / `child_process` imports in browser/renderer folders via `.checks-boundaries.json`.
 
 ## Python
+
+Starter config: `presets/python/pyproject.checks.toml` (merge into `pyproject.toml`).
 
 Install: `uv add --dev ruff basedpyright pytest`. Add `import-linter` when there are boundaries.
 
@@ -110,6 +114,8 @@ reportUnnecessaryTypeIgnoreComment = "error"
 Boundaries: mirror domain/infra and runtime boundaries in package directories and enforce them with `[tool.importlinter]` contracts (`layers`, `forbidden`, `independence`), run as `uv run lint-imports` in layer `boundary`.
 
 ## Swift
+
+Starter config: `presets/swift/.swiftlint.yml`.
 
 `.swiftlint.yml`:
 
@@ -141,6 +147,8 @@ Boundaries: separate SwiftPM targets. The compiler enforces target dependencies.
 
 ## Go and Rust
 
+Starter configs: `presets/go/.golangci.yml`, `presets/rust/clippy.toml`, `presets/rust/Cargo.lints.toml`.
+
 `agent-ready init` detects `go.mod` and `Cargo.toml` and adds these checks automatically; configure their linters strictly:
 
 | id | layer | tier | run |
@@ -149,12 +157,19 @@ Boundaries: separate SwiftPM targets. The compiler enforces target dependencies.
 | golangci-lint | lint | commit | `golangci-lint run` |
 | go-test | test | push | `go test -race ./...` |
 | rustfmt | format | commit | `cargo fmt --check` (fix `cargo fmt`) |
-| clippy | lint | commit | `cargo clippy --all-targets -- -D warnings` |
-| cargo-test | test | push | `cargo test` |
+| clippy | lint | commit | `cargo clippy --workspace --all-targets -- -D warnings` |
+| cargo-test | test | push | `cargo test --workspace` |
 
-Boundaries & banned APIs:
-- **Go:** keep private implementation under `internal/` packages so the compiler enforces visibility; use `.golangci.yml` (`depguard` for forbidden package imports, `forbidigo` for banned APIs with replacement messages, `errcheck` / `errorlint`).
-- **Rust:** split trust/layer boundaries into workspace crates or `pub(crate)` modules; in `Cargo.toml`, set `[lints.rust] unsafe_code = "forbid"` (allowing `unsafe` only in a dedicated FFI/low-level crate) and `[lints.clippy] unwrap_used = "deny"`, `expect_used = "deny"` in production crates.
+Boundaries, canaries & banned APIs:
+- **Go:** use `golangci-lint` v2 (`version: "2"` in `presets/go/.golangci.yml`) enabling `errcheck`, `errorlint`, `govet`, `staticcheck`, `unused`, `revive`, `depguard`, and `forbidigo`. Keep private implementation under `internal/` packages so the compiler enforces visibility, use `depguard` for forbidden package imports, and use `forbidigo` for banned APIs with replacement messages. Place Go canary files inside an isolated canary subpackage (e.g. `agent_ready_canary/`) so they never collide with `package main` or the root package in library modules.
+- **Rust:** split trust/layer boundaries into workspace crates or `pub(crate)` modules; copy `presets/rust/Cargo.lints.toml` into `Cargo.toml` (or `[workspace.lints]` with `[lints] workspace = true` in member crates) to enforce `[lints.rust] unsafe_code = "forbid"` (allowing `unsafe` only in a dedicated FFI/low-level crate) and `[lints.clippy] unwrap_used = "deny"`, `expect_used = "deny"` in production crates. Run `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` across multi-crate workspaces.
+
+## Universal boundaries and allowlists
+
+Starter configs: `presets/universal/.checks-boundaries.json` and `presets/universal/.checks-md-allowlist`.
+
+- **Cross-stack boundaries (`scripts/checks/boundary`):** reads `.checks-boundaries.json` to enforce forbidden import/reference patterns between source directories (for example preventing `src/client/**` from importing `src/server/**` or Node builtins, or preventing `src/domain/**` from importing `src/infra/**`) with actionable error messages naming the allowed module or abstraction. Wire it in `checks.json` under `"layer": "boundary"`.
+- **Markdown allowlist (`.checks-md-allowlist`):** lists repo-specific markdown paths or globs permitted by `scripts/checks/no-unsolicited-markdown`.
 
 ## Property-based testing, fuzzing, and performance
 
@@ -170,7 +185,7 @@ Unit tests check examples; add property-based, fuzz, and budget checks on `push`
 
 ## Formal verification and statecharts
 
-When a module has subtle concurrency, retry/idempotency, distributed sync, state machines, or non-trivial algorithmic invariants:
+See [references/verification.md](references/verification.md) and `templates/formal/` (`agent-ready add template:formal`) for the full runtime and formal verification workflow. When a module has subtle concurrency, retry/idempotency, distributed sync, state machines, or non-trivial algorithmic invariants:
 
 - **TLA+ (`tlc`):** model state machines and multi-step flows (`*.tla` + `*.cfg`), run `tlc` headlessly in `checks.json` (`layer: "formal"`, `tier: "ci"`), and export state-space / counterexample Mermaid `.mmd` diagrams into `$CHECK_ARTIFACTS_DIR`.
 - **Lean 4 (`lake build`):** prove core algorithmic invariants (e.g., layout/virtualization math, parser round-trips, scheduling bounds) with zero `sorry`s.
@@ -185,4 +200,6 @@ When a strict setting reports existing violations:
 2. Fix what is left when it is a short list.
 3. Otherwise record a baseline with the tool's own mechanism, so new code is strict and the baseline only shrinks. ESLint has `eslint --suppress-all`, which writes `eslint-suppressions.json`. basedpyright has `basedpyright --writebaseline`. SwiftLint has `swiftlint lint --write-baseline .swiftlint.baseline` and then `--baseline .swiftlint.baseline` in the check. Ruff has no baseline, so use `per-file-ignores` scoped to the offending files and rule codes.
 
-Treat baselines as temporary debt, not permanent exemptions: because agents copy existing patterns in the codebase, schedule burn-down sweeps to shrink baseline files toward zero. Inline suppressions and globally disabled rules turn rules off for new code, so leave both out.
+4. Lock the baseline ceiling with `scripts/checks/baseline-ratchet` and `.checks-baselines.json` so CI fails if any baseline file (`eslint-suppressions.json`, `.swiftlint.baseline`, basedpyright baseline) or tracked debt count grows.
+
+Treat baselines as temporary debt, not permanent exemptions: because agents copy existing patterns in the codebase, schedule burn-down sweeps to shrink `.checks-baselines.json` ceilings toward zero. Inline suppressions and globally disabled rules turn rules off for new code, so leave both out.
