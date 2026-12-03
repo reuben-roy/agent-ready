@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+skill=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+cp "$skill/kit/scripts/check" "$work/check.py"
+cp "$skill/kit/scripts/checks/no-new-comments" "$work/no_new_comments.py"
+cp "$skill/kit/scripts/checks/no-unsolicited-markdown" "$work/no_unsolicited_markdown.py"
+cp "$skill/kit/.claude/hooks/guard-git" "$work/guard_git.py"
+cp "$skill/kit/.claude/hooks/turn" "$work/turn.py"
+cp "$skill/bin/agent-ready" "$work/agent_ready.py"
+cp "$skill/tests/test_kit.py" "$work/test_kit.py"
+cat > "$work/pyproject.toml" <<'TOML'
+[tool.ruff]
+line-length = 130
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "PIE", "RET", "PTH", "PGH", "RUF", "PL", "BLE", "ERA", "TID", "S"]
+ignore = ["PLR2004", "S101", "S602", "S603", "S607", "UP007", "UP045"]
+
+[tool.basedpyright]
+typeCheckingMode = "strict"
+pythonVersion = "3.9"
+TOML
+
+cd "$work"
+status=0
+uvx ruff@0.14.0 check --output-format concise . || status=1
+uvx --from basedpyright==1.31.7 basedpyright . || status=1
+uvx --from shellcheck-py==0.11.0.1 shellcheck "$skill/kit/scripts/checks/secrets" "$skill/kit/.githooks/"* "$skill/tests/lint" || status=1
+exit $status
