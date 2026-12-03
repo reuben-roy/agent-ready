@@ -9,12 +9,17 @@ import datetime
 import html
 import http.server
 import json
+import mimetypes
 import os
+import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.parse
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
@@ -265,8 +270,11 @@ def parse_check(value: object, index: int) -> Check:
     for pattern in artifacts:
         if Path(pattern).is_absolute() or ".." in Path(pattern).parts:
             raise RegistryError(f"{where}: artifact glob '{pattern}' must stay inside the repository")
+    check_id = text_field(raw, "id", where)
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", check_id):
+        raise RegistryError(f"{where}: 'id' must match [A-Za-z0-9._-]+")
     return Check(
-        id=text_field(raw, "id", where),
+        id=check_id,
         tier=one_of(raw, "tier", TIERS, where),
         run=text_field(raw, "run", where),
         rules=parsed_rules,
@@ -375,9 +383,9 @@ def rel_path(raw_path: str, root: Path) -> str:
 
 
 def ruff_severity(code: str) -> tuple[str, str]:
-    if code.startswith("S"):
+    if len(code) > 1 and code[0] == "S" and code[1].isdigit():
         return "critical", "vulnerability"
-    if code.startswith(("F", "B", "BLE", "PGH", "E9", "TID")):
+    if code == "syntax-error" or code.startswith(("F", "B", "BLE", "PGH", "E9", "TID", "PLE")):
         return "major", "bug"
     return "warning", "smell"
 
@@ -387,7 +395,8 @@ def _parse_ruff(items: list[dict[str, object]], root: Path) -> list[Finding] | N
         return None
     findings: list[Finding] = []
     for item in items:
-        code = str(item.get("code") or "ruff")
+        raw_code = item.get("code")
+        code = "syntax-error" if raw_code is None else str(raw_code or "ruff")
         loc = as_object(item.get("location")) or {}
         line = as_int(loc.get("row"))
         sev, cat = ruff_severity(code)
@@ -534,29 +543,34 @@ def format_findings(findings: list[Finding]) -> str:
     return "\n".join(lines[-OUTPUT_TAIL:])
 
 
-def execute_raw(command: str, root: Path, env: dict[str, str], timeout: int) -> tuple[int, bool, str]:
+def _combine_output(stdout_text: str, stderr_text: str) -> str:
+    return "\n".join(part for part in (stdout_text, stderr_text) if part)
+
+
+def execute_raw(command: str, root: Path, env: dict[str, str], timeout: int) -> tuple[int, bool, str, str]:
     proc = subprocess.Popen(
         command, shell=True, cwd=root, env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
     )
     LIVE.add(proc)
     timed_out = False
     try:
-        out, _ = proc.communicate(timeout=timeout)
+        out, err = proc.communicate(timeout=timeout)
         rc = proc.returncode or 0
     except subprocess.TimeoutExpired:
         kill(proc)
-        out, _ = proc.communicate()
-        out += f"\n[timed out after {timeout}s]".encode()
+        out, err = proc.communicate()
+        err += f"\n[timed out after {timeout}s]".encode()
         rc = 1
         timed_out = True
     finally:
         LIVE.discard(proc)
-    return rc, timed_out, out.decode("utf-8", "replace").rstrip()
+    return rc, timed_out, out.decode("utf-8", "replace").rstrip(), err.decode("utf-8", "replace").rstrip()
 
 
 def execute(command: str, root: Path, env: dict[str, str], timeout: int) -> tuple[str, str]:
-    rc, timed_out, raw = execute_raw(command, root, env, timeout)
+    rc, timed_out, stdout_text, stderr_text = execute_raw(command, root, env, timeout)
+    raw = _combine_output(stdout_text, stderr_text)
     status = "timeout" if timed_out else ("pass" if rc == 0 else "fail")
     lines = raw.splitlines()
     return status, "\n".join(lines[-OUTPUT_TAIL:])
@@ -580,32 +594,74 @@ def collect_artifacts(check: Check, root: Path) -> tuple[str, ...]:
     return tuple(sorted(found))
 
 
-def evaluate_check(check: Check, root: Path, env: dict[str, str]) -> Result:
+def _prepare_artifacts_dir(art_dir: Path) -> None:
+    if art_dir.exists():
+        shutil.rmtree(art_dir)
+    art_dir.mkdir(parents=True, exist_ok=True)
+
+
+def _cleanup_empty_artifacts_dir(art_dir: Path) -> None:
+    if art_dir.exists() and not any(art_dir.rglob("*")):
+        shutil.rmtree(art_dir)
+        art_parent = art_dir.parent
+        if art_parent.exists() and not any(art_parent.iterdir()):
+            with contextlib.suppress(OSError):
+                art_parent.rmdir()
+
+
+def _fallback_finding(check: Check, raw: str) -> Finding:
+    active_rules = [r for r in check.rules if r.enabled] or list(check.rules)
+    first = active_rules[0]
+    cat = "vulnerability" if first.layer == "security" else "bug"
+    msg = raw.splitlines()[-1] if raw.splitlines() else "Check failed"
+    return Finding(check.id, first.severity, cat, msg)
+
+
+def _evaluate_check_with_raw(
+    check: Check,
+    root: Path,
+    env: dict[str, str],
+    artifacts_dir: Path | None = None,
+) -> tuple[Result, str]:
     start = time.monotonic()
-    art_dir = checks_dir(root) / "artifacts" / check.id
+    art_dir = artifacts_dir if artifacts_dir is not None else checks_dir(root) / "artifacts" / check.id
+    _prepare_artifacts_dir(art_dir)
     check_env = {**env, "CHECK_ARTIFACTS_DIR": str(art_dir)}
-    rc, timed_out, raw = execute_raw(check.run, root, check_env, check.timeout)
+    rc, timed_out, stdout_text, stderr_text = execute_raw(check.run, root, check_env, check.timeout)
     elapsed = time.monotonic() - start
-    structured, raw_findings = parse_structured(raw, root)
+    raw = _combine_output(stdout_text, stderr_text)
+    structured, raw_findings = parse_structured(stdout_text, root)
+    if not structured and stderr_text:
+        structured, raw_findings = parse_structured(raw, root)
     disabled_set = set(check.disabled_rules)
     findings = [dataclasses.replace(f, disabled=f.rule_id in disabled_set) for f in raw_findings]
-    active = [f for f in findings if not f.disabled]
-    fail_rank = SEVERITY_RANK[check.fail_on]
-    blocking = [f for f in active if SEVERITY_RANK[f.severity] <= fail_rank]
+    blocking = [f for f in findings if not f.disabled and SEVERITY_RANK[f.severity] <= SEVERITY_RANK[check.fail_on]]
+    trusted_structured = structured and (bool(findings) or rc == 0)
     if timed_out:
         status = "timeout"
-    elif structured:
+    elif trusted_structured:
         status = "fail" if blocking else "pass"
     else:
         status = "fail" if rc != 0 else "pass"
         if status == "fail":
-            active_rules = [r for r in check.rules if r.enabled] or list(check.rules)
-            first = active_rules[0]
-            findings = [Finding(check.id, first.severity, "vulnerability" if first.layer == "security" else "bug",
-                                raw.splitlines()[-1] if raw.splitlines() else "Check failed")]
-    output = format_findings(findings) if structured and findings else "\n".join(raw.splitlines()[-OUTPUT_TAIL:])
-    artifacts = collect_artifacts(check, root)
-    return Result(check, status, elapsed, output, tuple(findings), artifacts)
+            findings = [_fallback_finding(check, raw)]
+    tail_output = "\n".join(raw.splitlines()[-OUTPUT_TAIL:])
+    output = format_findings(findings) if trusted_structured and findings else tail_output
+    if artifacts_dir is None:
+        _cleanup_empty_artifacts_dir(art_dir)
+        artifacts = collect_artifacts(check, root)
+    else:
+        artifacts = ()
+    return Result(check, status, elapsed, output, tuple(findings), artifacts), raw
+
+
+def evaluate_check(
+    check: Check,
+    root: Path,
+    env: dict[str, str],
+    artifacts_dir: Path | None = None,
+) -> Result:
+    return _evaluate_check_with_raw(check, root, env, artifacts_dir=artifacts_dir)[0]
 
 
 def is_red(status: str) -> bool:
@@ -802,9 +858,15 @@ line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
 .alist{display:flex;flex-wrap:wrap;gap:10px;margin-top:6px}
 .aitem{display:flex;flex-direction:column;gap:4px;background:var(--code);border:1px solid var(--line);border-radius:8px;
 padding:8px;max-width:100%}
+.aitem-wide{width:100%}
 .aitem img,.aitem video{max-width:340px;max-height:220px;border-radius:6px;display:block;border:1px solid var(--line)}
 .aitem a{font-size:11px;color:var(--run);text-decoration:none;overflow-wrap:anywhere}
 .aitem a:hover{text-decoration:underline}
+.mermaid{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;padding:8px;overflow:auto;font-size:12px}
+.mmd-src summary,.aitem details summary{cursor:pointer;font-size:11px;color:var(--muted)}
+.aframe{width:100%;height:340px;border:1px solid var(--line);border-radius:6px;background:#fff}
+.uibtn{display:none}
+body.is-ui .uibtn{display:inline-flex}
 .chip.art{background:var(--run-bg);border-color:transparent;color:var(--run);font-weight:600}
 .cmdbar{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);max-width:880px;width:calc(100% - 24px);
 background:var(--fg);color:var(--bg);border-radius:10px;padding:10px 14px;display:none;align-items:center;
@@ -883,6 +945,22 @@ SCRIPT = """
     pending.set(target, enabled);
     updateCmd();
   };
+  if (window.__AGENT_READY_UI__) document.body.classList.add("is-ui");
+  document.querySelectorAll(".toggle").forEach(el => {
+    el.addEventListener("click", e => e.stopPropagation());
+  });
+  document.addEventListener("click", e => {
+    const btn = e.target.closest("button[data-toggle-target]");
+    if (btn) toggleTarget(btn.dataset.toggleTarget, btn.dataset.toggleEnabled === "true");
+  });
+  document.addEventListener("change", e => {
+    const box = e.target.closest("input[data-toggle-target]");
+    if (box) toggleTarget(box.dataset.toggleTarget, box.checked);
+  });
+  document.getElementById("rerunBtn")?.addEventListener("click", async () => {
+    await fetch("/api/rerun", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"});
+    location.reload();
+  });
   window.copyCmd = function(){
     const text = document.getElementById("cmdtext")?.textContent || "";
     navigator.clipboard?.writeText(text);
@@ -905,6 +983,10 @@ SCRIPT = """
 """
 
 
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
 def _severity_badges(findings: list[Finding]) -> str:
     active = [f for f in findings if not f.disabled]
     crit = sum(f.severity == "critical" for f in active)
@@ -915,9 +997,9 @@ def _severity_badges(findings: list[Finding]) -> str:
     if crit:
         parts.append(f'<span class="chip crit">{crit} critical</span>')
     if maj:
-        parts.append(f'<span class="chip maj">{maj} error</span>')
+        parts.append(f'<span class="chip maj">{_plural(maj, "error")}</span>')
     if warn:
-        parts.append(f'<span class="chip warn">{warn} warning</span>')
+        parts.append(f'<span class="chip warn">{_plural(warn, "warning")}</span>')
     if dis:
         parts.append(f'<span class="chip">{dis} off</span>')
     return "".join(parts)
@@ -942,7 +1024,8 @@ def _finding_row(check_id: str, f: Finding) -> str:
         f'<div class="fitem{cls}"><div class="fmain">{loc_html}'
         f'<span class="chip {sev_cls}">{f.severity} · {f.category}</span> '
         f'<span class="mono">{html.escape(f.rule_id)}</span> — {html.escape(f.message)}</div>'
-        f'<button class="tbtn" type="button" onclick="toggleTarget(\'{target}\',{next_on})">{label}</button></div>'
+        f'<button class="tbtn" type="button" data-toggle-target="{target}" '
+        f'data-toggle-enabled="{next_on}">{label}</button></div>'
     )
 
 
@@ -973,13 +1056,23 @@ def _render_artifacts(artifacts: tuple[str, ...], root: Path | None) -> str:
                 f'<div class="aitem"><video controls preload="metadata" src="{href}"></video>'
                 f'<a class="mono" href="{href}" target="_blank">{label}</a></div>'
             )
-        elif ext in {".mmd", ".mermaid"} and root is not None:
-            preview = ""
-            with contextlib.suppress(OSError):
-                text = (root / rel).read_text(encoding="utf-8", errors="replace")[:16000]
-                preview = f"<pre>{html.escape(text)}</pre>"
+        elif ext in {".mmd", ".mermaid"}:
+            text = ""
+            if root is not None:
+                with contextlib.suppress(OSError):
+                    text = (root / rel).read_text(encoding="utf-8", errors="replace")[:16000]
+            escaped = html.escape(text)
             items.append(
-                f'<div class="aitem"><a class="mono" href="{href}" target="_blank">{label}</a>{preview}</div>'
+                f'<div class="aitem aitem-wide"><div class="mermaid">{escaped}</div>'
+                f'<details class="mmd-src"><summary>Mermaid source · {label}</summary><pre>{escaped}</pre></details>'
+                f'<a class="mono" href="{href}" target="_blank">{label}</a></div>'
+            )
+        elif ext in {".html", ".htm"}:
+            items.append(
+                f'<div class="aitem aitem-wide"><a class="mono" href="{href}" target="_blank">{label}</a>'
+                f'<details><summary>Preview HTML</summary>'
+                f'<iframe class="aframe" sandbox="allow-scripts" src="{href}" loading="lazy"></iframe>'
+                f'</details></div>'
             )
         else:
             items.append(f'<a class="chip mono" href="{href}" target="_blank">{label}</a>')
@@ -1011,7 +1104,7 @@ def _render_node(result: Result, canaries: dict[str, CanaryRecord], root: Path |
         f'<div class="subhead">Static Analysis Findings</div><div class="flist">{finding_items}</div>'
         if findings else ""
     )
-    art_badge = f'<span class="chip art">{len(result.artifacts)} artifact</span>' if result.artifacts else ""
+    art_badge = f'<span class="chip art">{_plural(len(result.artifacts), "artifact")}</span>' if result.artifacts else ""
     art_block = _render_artifacts(result.artifacts, root)
     fix_html = f'<div class="fix">Fix: <code>{html.escape(c.fix)}</code></div>' if c.fix else ""
     raw_html = f'<pre>{html.escape(result.output)}</pre>' if result.output else ""
@@ -1026,12 +1119,21 @@ def _render_node(result: Result, canaries: dict[str, CanaryRecord], root: Path |
         f'<div class="csub">{html.escape(summary_text)}</div></div>'
         f'<div class="right">{_severity_badges(findings)}{art_badge}<span class="chip">{c.tier}</span>'
         f'<span class="chip">{dur}</span>'
-        f'<label class="toggle" onclick="event.stopPropagation()" title="Enable or disable check">'
-        f'<input type="checkbox"{checked_attr} onchange="toggleTarget(\'{cid}\', this.checked)"></label>'
+        f'<label class="toggle" title="Enable or disable check">'
+        f'<input type="checkbox"{checked_attr} data-toggle-target="{cid}"></label>'
         f'</div></summary>'
         f'<div class="body"><div class="subhead">Rules Enforced</div><div class="rlist">{rule_items}</div>'
         f'{findings_block}{art_block}{fix_html}{raw_html}</div></details></div>'
     )
+
+
+MERMAID_SCRIPT = """<script type="module">
+try{
+  const {default:mermaid}=await import("https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs");
+  mermaid.initialize({startOnLoad:false,theme:matchMedia("(prefers-color-scheme:dark)").matches?"dark":"default"});
+  await mermaid.run({querySelector:".mermaid"});
+}catch{}
+</script>"""
 
 
 def render_html(
@@ -1073,25 +1175,28 @@ def render_html(
         '<button class="fbtn" data-filter="disabled">Disabled</button>'
         '</div>'
     )
+    has_mermaid = any(Path(art).suffix.lower() in {".mmd", ".mermaid"} for r in res_list for art in r.artifacts)
+    extra_script = MERMAID_SCRIPT if has_mermaid else ""
     return (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         f"<title>Checks · {html.escape(report.repo)}</title><style>{CSS}</style></head>"
         f"<body data-running='{1 if report.running else 0}'><main>"
         f"<div class='head'><div><div class='title-row'><h1>{verdict}</h1>{pill}</div>"
-        f"<div class='meta'>{meta}</div></div></div>"
+        f"<div class='meta'>{meta}</div></div>"
+        "<button type='button' class='tbtn uibtn' id='rerunBtn'>Rerun checks</button></div>"
         f"<div class='bar'><div class='stats'>"
         f"<span><b>{passed}</b> passed</span><span><b>{report.failed}</b> failed</span>"
         f"<span><b>{disabled_n}</b> off</span><span>·</span>"
         f"<span class='pill fail'>{crit} critical</span>"
-        f"<span class='pill major'>{maj} error</span>"
-        f"<span class='pill warn'>{warn} warning</span></div>{filters}</div>"
+        f"<span class='pill major'>{_plural(maj, 'error')}</span>"
+        f"<span class='pill warn'>{_plural(warn, 'warning')}</span></div>{filters}</div>"
         f"<div class='tree'>{nodes}</div>"
         "<div class='cmdbar' id='cmdbar'><code id='cmdtext'></code>"
         "<button type='button' onclick='copyCmd()'>Copy command</button></div>"
         "<footer><code>scripts/check</code> · <code>checks.json</code> · "
         "<code>scripts/check --ui</code> to toggle rules live</footer>"
-        f"</main><script>{SCRIPT}</script></body></html>"
+        f"</main><script>{SCRIPT}</script>{extra_script}</body></html>"
     )
 
 
@@ -1175,18 +1280,20 @@ def prove_canary(check: Check, canary: Canary, root: Path, env: dict[str, str]) 
     created = [p for p in reversed(target.parents) if not p.exists() and root in p.parents]
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(canary.content)
-    try:
-        red_status, red_output = execute(check.run, root, env, check.timeout)
-    finally:
-        target.unlink()
-        for directory in reversed(created):
-            directory.rmdir()
-    if red_status == "pass":
-        return CanaryRecord("broken", f"stayed green with {canary.path} planted")
-    if canary.expect and canary.expect not in red_output:
-        return CanaryRecord("broken", f"went red, but the output lacks {canary.expect!r}")
-    green_status, _ = execute(check.run, root, env, check.timeout)
-    if green_status != "pass":
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            red_result, raw_red = _evaluate_check_with_raw(check, root, env, artifacts_dir=Path(tmp) / "red")
+        finally:
+            target.unlink()
+            for directory in reversed(created):
+                with contextlib.suppress(OSError):
+                    directory.rmdir()
+        if not is_red(red_result.status):
+            return CanaryRecord("broken", f"stayed green with {canary.path} planted")
+        if canary.expect and canary.expect not in red_result.output and canary.expect not in raw_red:
+            return CanaryRecord("broken", f"went red, but the output lacks {canary.expect!r}")
+        green_result, _ = _evaluate_check_with_raw(check, root, env, artifacts_dir=Path(tmp) / "green")
+    if green_result.status != "pass":
         return CanaryRecord("broken", "still red after removing the canary; fix the check's baseline first")
     return CanaryRecord("proven", f"red with {canary.path} planted, green once removed")
 
@@ -1218,11 +1325,97 @@ def select(
     return runnable, skipped, disabled
 
 
+ARTIFACT_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".mmd": "text/plain; charset=utf-8",
+    ".mermaid": "text/plain; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".json": "application/json",
+    ".txt": "text/plain; charset=utf-8",
+    ".log": "text/plain; charset=utf-8",
+}
+
+
+def should_open_browser(args: argparse.Namespace) -> bool:
+    return not args.no_open and os.environ.get("AGENT_READY_NO_BROWSER") != "1"
+
+
+def _allowed_artifacts(root: Path) -> set[str]:
+    allowed: set[str] = set()
+    root_resolved = root.resolve()
+    report_file = checks_dir(root) / "report.json"
+    with contextlib.suppress(OSError, json.JSONDecodeError):
+        data = as_object(json.loads(report_file.read_text(encoding="utf-8")))
+        for res_raw in as_list(data.get("results") if data else None) or []:
+            res = as_object(res_raw) or {}
+            for art in as_list(res.get("artifacts")) or []:
+                if isinstance(art, str):
+                    allowed.add(art)
+    art_root = checks_dir(root) / "artifacts"
+    if art_root.is_dir():
+        for path in art_root.rglob("*"):
+            if path.is_file():
+                with contextlib.suppress(OSError, ValueError):
+                    allowed.add(path.resolve().relative_to(root_resolved).as_posix())
+    return allowed
+
+
+def _resolve_artifact(root: Path, req_path: str) -> Path | None:
+    rel_req = req_path.lstrip("/")
+    if not rel_req:
+        return None
+    allowed = _allowed_artifacts(root)
+    if rel_req in allowed:
+        candidate = root / rel_req
+    elif rel_req.startswith("artifacts/") and (".checks/" + rel_req) in allowed:
+        candidate = root / ".checks" / rel_req
+    else:
+        return None
+    root_resolved = root.resolve()
+    try:
+        resolved = candidate.resolve()
+        resolved.relative_to(root_resolved)
+    except (OSError, ValueError):
+        return None
+    return resolved if resolved.is_file() else None
+
+
+def _serve_state(root: Path) -> bytes:
+    state_file = checks_dir(root) / "report.json"
+    if state_file.is_file():
+        return state_file.read_bytes()
+    return b'{"running": true, "checks": 0, "failed": 0, "results": []}'
+
+
+def _serve_index(root: Path) -> bytes:
+    html_path = checks_dir(root) / "report.html"
+    if html_path.is_file():
+        text = html_path.read_text(encoding="utf-8")
+    else:
+        text = (
+            "<html><head></head><body data-running='1'>Loading..."
+            "<script>setTimeout(()=>location.reload(),400)</script></body></html>"
+        )
+    text = text.replace("</head>", "<script>window.__AGENT_READY_UI__=true;</script></head>", 1)
+    return text.encode("utf-8")
+
+
 def serve_ui(root: Path, args: argparse.Namespace, env: dict[str, str], port: int) -> int:
     lock = threading.Lock()
 
-    def trigger_run() -> None:
+    def trigger_run(started: threading.Event | None = None) -> None:
         if not lock.acquire(blocking=False):
+            if started:
+                started.set()
             return
         try:
             checks = load_registry(root)
@@ -1232,9 +1425,13 @@ def serve_ui(root: Path, args: argparse.Namespace, env: dict[str, str], port: in
             def on_prog(res: list[Result], running: bool) -> None:
                 rep = build_report(root, args.tier, res, time.monotonic() - start, running=running)
                 write_report(root, rep, res, final=not running)
+                if running and started and not started.is_set():
+                    started.set()
 
             run_all((runnable, skipped, disabled), root, env, on_progress=on_prog)
         finally:
+            if started and not started.is_set():
+                started.set()
             lock.release()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -1242,28 +1439,41 @@ def serve_ui(root: Path, args: argparse.Namespace, env: dict[str, str], port: in
             return
 
         def do_GET(self) -> None:
-            if self.path == "/api/state":
-                data = (checks_dir(root) / "report.json").read_bytes()
-                self._send(200, "application/json", data)
+            req_path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+            if req_path == "/api/state":
+                self._send(200, "application/json", _serve_state(root))
                 return
-            html_path = checks_dir(root) / "report.html"
-            text = html_path.read_text(encoding="utf-8") if html_path.is_file() else "<html><body>Loading...</body></html>"
-            text = text.replace("</head>", "<script>window.__AGENT_READY_UI__=true;</script></head>", 1)
-            self._send(200, "text/html; charset=utf-8", text.encode("utf-8"))
+            if req_path in ("/", "/index.html"):
+                self._send(200, "text/html; charset=utf-8", _serve_index(root))
+                return
+            art_file = _resolve_artifact(root, req_path)
+            if art_file is None:
+                self._send(404, "application/json", b'{"error":"not found"}')
+                return
+            ctype = (
+                ARTIFACT_MIME_TYPES.get(art_file.suffix.lower())
+                or mimetypes.guess_type(art_file.name)[0]
+                or "application/octet-stream"
+            )
+            self._send(200, ctype, art_file.read_bytes())
 
         def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length", "0"))
-            body = as_object(json.loads(self.rfile.read(length) or "{}")) or {}
-            if self.path == "/api/toggle":
-                toggle_entry(root, str(body.get("target", "")), bool(body.get("enabled", True)))
-                threading.Thread(target=trigger_run, daemon=True).start()
-                self._send(200, "application/json", b'{"ok":true}')
+            req_path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+            if req_path not in ("/api/toggle", "/api/rerun"):
+                self._send(404, "application/json", b'{"error":"not found"}')
                 return
-            if self.path == "/api/rerun":
-                threading.Thread(target=trigger_run, daemon=True).start()
-                self._send(200, "application/json", b'{"ok":true}')
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = as_object(json.loads(self.rfile.read(length) or "{}")) or {}
+                if req_path == "/api/toggle":
+                    toggle_entry(root, str(body.get("target", "")), bool(body.get("enabled", True)))
+            except (json.JSONDecodeError, ValueError, RegistryError) as exc:
+                self._send(400, "application/json", json.dumps({"error": str(exc)}).encode("utf-8"))
                 return
-            self._send(404, "application/json", b'{"error":"not found"}')
+            started = threading.Event()
+            threading.Thread(target=trigger_run, args=(started,), daemon=True).start()
+            started.wait(timeout=2.0)
+            self._send(200, "application/json", b'{"ok":true}')
 
         def _send(self, code: int, ctype: str, data: bytes) -> None:
             self.send_response(code)
@@ -1276,7 +1486,8 @@ def serve_ui(root: Path, args: argparse.Namespace, env: dict[str, str], port: in
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     print(f"UI running at {url} (Ctrl+C to stop)", flush=True)
-    webbrowser.open(url)
+    if should_open_browser(args):
+        webbrowser.open(url)
     with contextlib.suppress(KeyboardInterrupt):
         server.serve_forever()
     server.server_close()
@@ -1285,7 +1496,10 @@ def serve_ui(root: Path, args: argparse.Namespace, env: dict[str, str], port: in
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="scripts/check", description="Run this repository's checks from checks.json.")
-    parser.add_argument("tier", nargs="?", default="push", choices=TIERS, help="run checks up to this tier (default: push)")
+    parser.add_argument(
+        "tier", nargs="?", default=None, choices=TIERS,
+        help="run checks up to this tier (default: push; ci for --canary/--ui)",
+    )
     parser.add_argument("--only", action="append", default=[], metavar="ID", help="run only these check ids")
     parser.add_argument("--staged", action="store_true", help="diff-based checks look at the index (used by the pre-commit hook)")
     parser.add_argument("--fix", action="store_true", help="run each selected check's fix command, then check")
@@ -1293,6 +1507,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--platform-only", action="store_true", help="run only checks pinned to this platform")
     parser.add_argument("--list", action="store_true", help="print the rule table")
     parser.add_argument("--open", action="store_true", help="open the HTML report immediately and live-update")
+    parser.add_argument("--no-open", action="store_true", help="do not open a browser window for --open or --ui")
     parser.add_argument("--ui", action="store_true", help="serve an interactive local UI for toggling rules live")
     parser.add_argument("--port", type=int, default=0, help="port for --ui (default: random free port)")
     parser.add_argument(
@@ -1306,6 +1521,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    args.tier = args.tier or ("ci" if (args.canary or args.ui) else "push")
     root = repo_root()
     try:
         for target in args.disable:
@@ -1343,7 +1559,7 @@ def main(argv: list[str]) -> int:
         nonlocal opened
         rep = build_report(root, args.tier, res, time.monotonic() - start, running=running)
         page = write_report(root, rep, res, final=not running)
-        if args.open and not opened:
+        if args.open and not opened and should_open_browser(args):
             opened = True
             webbrowser.open(page.as_uri())
 

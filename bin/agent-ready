@@ -12,20 +12,45 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-KIT = Path(__file__).resolve().parent.parent / "kit"
+ROOT = Path(__file__).resolve().parent.parent
+KIT = ROOT / "kit"
+PRESETS = ROOT / "presets"
+TEMPLATES = ROOT / "templates"
 BEGIN, END = "<!-- agent-ready:begin -->", "<!-- agent-ready:end -->"
-ACTIONLINT = "actionlint-py==1.7.12.25"
-SHELLCHECK = "shellcheck-py==0.11.0.1"
 GITLEAKS = "8.30.1"
+GOLANGCI_LINT = "2.15.0"
 ACTIONS = (
     "actions/checkout",
     "actions/setup-node",
     "actions/setup-go",
     "actions/upload-artifact",
     "astral-sh/setup-uv",
+    "oven-sh/setup-bun",
     "pnpm/action-setup",
     "Swatinem/rust-cache",
 )
+NON_EXEC_SUFFIXES = {".mdc", ".md", ".json", ".toml", ".yml", ".yaml"}
+HARNESS_CHOICES = ("auto", "all", "claude", "cursor", "agents", "none")
+PRESET_NAMES = ("ts", "python", "go", "rust", "swift", "universal")
+STACK_TO_PRESET = {"node": "ts", "python": "python", "go": "go", "rust": "rust", "swift": "swift"}
+TEMPLATE_NAMES = ("verify", "formal")
+UNIVERSAL_CHECK_IDS = (
+    "no-new-comments",
+    "no-unsolicited-markdown",
+    "baseline-ratchet",
+    "secrets",
+    "shellcheck",
+    "actionlint",
+)
+HARNESS_PIECES = ("harness:claude", "harness:cursor", "harness:agents")
+OTHER_PIECES = ("runner", "boundary", "hooks:git", "ci:github")
+VALID_PIECES = {
+    *OTHER_PIECES,
+    *UNIVERSAL_CHECK_IDS,
+    *(f"preset:{name}" for name in PRESET_NAMES),
+    *(f"template:{name}" for name in TEMPLATE_NAMES),
+    *HARNESS_PIECES,
+}
 
 AGENTS_BLOCK = f"""{BEGIN}
 ## Checks
@@ -85,63 +110,163 @@ class Stack:
     notes: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class InitOptions:
+    forced: tuple[str, ...]
+    offline: bool
+    with_configs: bool
+    harness: str
+    no_ci: bool
+    no_hooks: bool
+
+
 def universal() -> Stack:
-    shell_files = "git ls-files -z --cached --others --exclude-standard -- '*.sh' .githooks scripts/checks/secrets"
-    return Stack("universal", [
-        Entry("no-new-comments", "lint", "commit",
-              "New code carries no comments except tool directives and comments citing an external constraint's URL.",
-              "scripts/checks/no-new-comments",
-              canary=("__canary__.js", "// narrates the next line\nexport const canary = 1;\n", "new comment")),
-        Entry("no-unsolicited-markdown", "lint", "commit",
-              "No unsolicited markdown files outside approved docs and agent directories.",
-              "scripts/checks/no-unsolicited-markdown",
-              canary=("__canary_notes__.md", "# scratch note\n", "unsolicited markdown")),
-        Entry("secrets", "security", "commit", "Commits carry no credentials or keys.", "scripts/checks/secrets"),
-        Entry("shellcheck", "lint", "push", "Shell scripts pass shellcheck.",
-              f"{shell_files} | xargs -0 uvx --from {SHELLCHECK} shellcheck",
-              canary=("__canary__.sh", '#!/bin/sh\necho $1\n', "SC2086")),
-        Entry("actionlint", "lint", "push", "GitHub workflow files are valid.",
-              f"uvx --from {ACTIONLINT} actionlint",
-              canary=(".github/workflows/__canary__.yml",
-                      "on: push\njobs:\n  canary:\n    steps:\n      - run: true\n", "runs-on")),
-    ], dependabot=["github-actions"])
+    return Stack(
+        "universal",
+        [
+            Entry(
+                "no-new-comments",
+                "lint",
+                "commit",
+                "New code carries no comments except tool directives and comments citing an external constraint's URL.",
+                "scripts/checks/no-new-comments",
+                canary=("__canary__.js", "// narrates the next line\nexport const canary = 1;\n", "new comment"),
+            ),
+            Entry(
+                "no-unsolicited-markdown",
+                "lint",
+                "commit",
+                "No unsolicited markdown files outside approved docs and agent directories.",
+                "scripts/checks/no-unsolicited-markdown",
+                canary=("__canary_notes__.md", "# scratch note\n", "unsolicited markdown"),
+            ),
+            Entry(
+                "baseline-ratchet",
+                "lint",
+                "commit",
+                "Baseline debt files and suppressions never grow.",
+                "scripts/checks/baseline-ratchet",
+                canary=(
+                    ".checks-baselines.canary.json",
+                    '{"baselines": [{"name": "canary", "glob": "checks.json", "pattern": "checks", "max": 0}]}\n',
+                    "exceeded max",
+                ),
+            ),
+            Entry("secrets", "security", "commit", "Commits carry no credentials or keys.", "scripts/checks/secrets"),
+            Entry(
+                "shellcheck",
+                "lint",
+                "push",
+                "Shell scripts pass shellcheck.",
+                "scripts/checks/shellcheck",
+                canary=("__canary__.sh", "#!/bin/sh\necho $1\n", "SC2086"),
+            ),
+            Entry(
+                "actionlint",
+                "lint",
+                "push",
+                "GitHub workflow files are valid.",
+                "scripts/checks/actionlint",
+                canary=(
+                    ".github/workflows/__canary__.yml",
+                    "on: push\njobs:\n  canary:\n    steps:\n      - run: true\n",
+                    "runs-on",
+                ),
+            ),
+        ],
+        dependabot=["github-actions"],
+    )
+
+
+def _node_package_manager(root: Path) -> tuple[str, str, str]:
+    if (root / "pnpm-lock.yaml").is_file():
+        return "pnpm", "pnpm exec", "pnpm install --frozen-lockfile"
+    if (root / "yarn.lock").is_file():
+        return "yarn", "yarn", "yarn install --immutable"
+    if (root / "bun.lock").is_file() or (root / "bun.lockb").is_file():
+        return "bun", "bunx", "bun install --frozen-lockfile"
+    return "npm", "npx --no-install", "npm ci"
+
+
+def _pnpm_missing_package_manager(pkg_path: Path) -> bool:
+    try:
+        data: object = json.loads(pkg_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(data, dict) and "packageManager" not in data
 
 
 def node(root: Path) -> Stack | None:
-    if not (root / "package.json").is_file():
+    pkg_path = root / "package.json"
+    if not pkg_path.is_file():
         return None
-    if (root / "pnpm-lock.yaml").is_file():
-        pm, x, install = "pnpm", "pnpm exec", "pnpm install --frozen-lockfile"
-    elif (root / "yarn.lock").is_file():
-        pm, x, install = "yarn", "yarn", "yarn install --immutable"
-    elif (root / "bun.lock").is_file() or (root / "bun.lockb").is_file():
-        pm, x, install = "bun", "bunx", "bun install --frozen-lockfile"
-    else:
-        pm, x, install = "npm", "npx --no-install", "npm ci"
+    pm, x, install = _node_package_manager(root)
     src = "src/" if (root / "src").is_dir() else ""
     ts = f"{src}__canary__.ts"
     checks = [
-        Entry("tsc", "types", "commit", "TypeScript compiles under strict settings.", f"{x} tsc --noEmit",
-              canary=(ts, 'export const canary: number = "not a number";\n', "TS2322")),
-        Entry("eslint", "lint", "commit", "ESLint passes with type-aware rules and no errors.",
-              f"{x} eslint . -f json", fix=f"{x} eslint . --fix",
-              canary=(ts, "export function canary(): void {\n  debugger;\n}\n", "no-debugger")),
-        Entry("prettier", "format", "commit", "Files match Prettier formatting.", f"{x} prettier --check .",
-              fix=f"{x} prettier --write .", canary=(ts, "export const canary   =   1\n", "__canary__")),
-        Entry("knip", "lint", "push", "No unused files, exports or dependencies.", f"{x} knip",
-              canary=(ts, "export const canary = 1;\n", "__canary__")),
-        Entry("test", "test", "push", "Unit tests pass.", f"{pm} run test",
-              canary=(f"{src}__canary__.test.ts",
-                      'import { expect, test } from "vitest";\n\ntest("canary", () => {\n  expect(1).toBe(2);\n});\n',
-                      "canary")),
+        Entry(
+            "tsc",
+            "types",
+            "commit",
+            "TypeScript compiles under strict settings.",
+            f"{x} tsc --noEmit",
+            canary=(ts, 'export const canary: number = "not a number";\n', "TS2322"),
+        ),
+        Entry(
+            "eslint",
+            "lint",
+            "commit",
+            "ESLint passes with type-aware rules and no errors.",
+            f"{x} eslint . -f json",
+            fix=f"{x} eslint . --fix",
+            canary=(ts, "export function canary(): void {\n  debugger;\n}\n", "no-debugger"),
+        ),
+        Entry(
+            "prettier",
+            "format",
+            "commit",
+            "Files match Prettier formatting.",
+            f"{x} prettier --check .",
+            fix=f"{x} prettier --write .",
+            canary=(ts, "export const canary   =   1\n", "__canary__"),
+        ),
+        Entry(
+            "knip",
+            "lint",
+            "push",
+            "No unused files, exports or dependencies.",
+            f"{x} knip",
+            canary=(ts, "export const canary = 1;\n", "__canary__"),
+        ),
+        Entry(
+            "test",
+            "test",
+            "push",
+            "Unit tests pass.",
+            f"{pm} run test",
+            canary=(
+                f"{src}__canary__.test.ts",
+                'import { expect, test } from "vitest";\n\ntest("canary", () => {\n  expect(1).toBe(2);\n});\n',
+                "canary",
+            ),
+        ),
     ]
-    version = next((f"node-version-file: {n}" for n in (".nvmrc", ".node-version") if (root / n).is_file()),
-                   "node-version: lts/*")
-    steps = ["      - uses: {pnpm/action-setup}\n"] if pm == "pnpm" else []
+    version = next(
+        (f"node-version-file: {n}" for n in (".nvmrc", ".node-version") if (root / n).is_file()),
+        "node-version: lts/*",
+    )
+    steps: list[str] = []
+    if pm == "bun":
+        steps.append("      - uses: {oven-sh/setup-bun}\n")
+    elif pm == "pnpm":
+        steps.append("      - uses: {pnpm/action-setup}\n")
     cache = f"\n          cache: {pm}" if pm in ("npm", "pnpm", "yarn") else ""
     steps.append(f"      - uses: {{actions/setup-node}}\n        with:\n          {version}{cache}\n")
     steps.append(f"      - run: {install}\n")
-    return Stack("node", checks, steps, ["npm"])
+    notes: list[str] = []
+    if pm == "pnpm" and _pnpm_missing_package_manager(pkg_path):
+        notes.append("pnpm detected without packageManager in package.json; set it so pnpm/action-setup finds the version")
+    return Stack("node", checks, steps, ["npm"], notes=notes)
 
 
 def python(root: Path) -> Stack | None:
@@ -149,15 +274,40 @@ def python(root: Path) -> Stack | None:
         return None
     notes = [] if (root / "uv.lock").is_file() else ["no uv.lock: run `uv init`/`uv lock` or adapt the python commands"]
     checks = [
-        Entry("ruff", "lint", "commit", "Ruff lint passes without errors or security findings.",
-              "uv run ruff check --output-format json .", fix="uv run ruff check --fix .",
-              canary=("__canary__.py", "import os\n", "F401")),
-        Entry("ruff-format", "format", "commit", "Files match ruff format.", "uv run ruff format --check .",
-              fix="uv run ruff format .", canary=("__canary__.py", "canary=1\n", "__canary__.py")),
-        Entry("basedpyright", "types", "commit", "Python type-checks under basedpyright.", "uv run basedpyright",
-              canary=("__canary__.py", 'canary: int = "not a number"\n', "__canary__.py")),
-        Entry("pytest", "test", "push", "Unit tests pass.", "uv run pytest -q",
-              canary=("tests/test_agent_ready_canary.py", "def test_canary() -> None:\n    assert 1 == 2\n", "test_canary")),
+        Entry(
+            "ruff",
+            "lint",
+            "commit",
+            "Ruff lint passes without errors or security findings.",
+            "uv run ruff check --output-format json .",
+            fix="uv run ruff check --fix .",
+            canary=("__canary__.py", "import os\n", "F401"),
+        ),
+        Entry(
+            "ruff-format",
+            "format",
+            "commit",
+            "Files match ruff format.",
+            "uv run ruff format --check .",
+            fix="uv run ruff format .",
+            canary=("__canary__.py", "canary=1\n", "__canary__.py"),
+        ),
+        Entry(
+            "basedpyright",
+            "types",
+            "commit",
+            "Python type-checks under basedpyright.",
+            "uv run basedpyright",
+            canary=("__canary__.py", 'canary: int = "not a number"\n', "__canary__.py"),
+        ),
+        Entry(
+            "pytest",
+            "test",
+            "push",
+            "Unit tests pass.",
+            "uv run pytest -q",
+            canary=("tests/test_agent_ready_canary.py", "def test_canary() -> None:\n    assert 1 == 2\n", "test_canary"),
+        ),
     ]
     sync = "uv sync --locked" if (root / "uv.lock").is_file() else "uv sync"
     return Stack("python", checks, [f"      - run: {sync}\n"], ["uv" if (root / "uv.lock").is_file() else "pip"], notes=notes)
@@ -169,66 +319,160 @@ def swift(root: Path) -> Stack | None:
     if not package and not projects:
         return None
     checks = [
-        Entry("swiftlint", "lint", "commit", "SwiftLint passes without errors.", "swiftlint lint --reporter json --quiet",
-              fix="swiftlint --fix", platform="macos",
-              canary=("__Canary__.swift", "let canary = 1 as! Int\n", "force_cast")),
+        Entry(
+            "swiftlint",
+            "lint",
+            "commit",
+            "SwiftLint passes without errors.",
+            "swiftlint lint --reporter json --quiet",
+            fix="swiftlint --fix",
+            platform="macos",
+            canary=("__Canary__.swift", "let canary = 1 as! Int\n", "force_cast"),
+        ),
     ]
     notes: list[str] = []
     if package:
         checks.append(Entry("swift-test", "test", "push", "Swift package tests pass.", "swift test", platform="macos"))
     else:
         notes.append("Xcode project found: add an xcodebuild test check for the main scheme (platform macos, tier ci)")
-    return Stack("swift", checks, dependabot=["swift"] if package else [],
-                 macos_steps=["      - run: brew install swiftlint\n"], notes=notes)
+    return Stack(
+        "swift",
+        checks,
+        dependabot=["swift"] if package else [],
+        macos_steps=["      - run: brew install swiftlint\n"],
+        notes=notes,
+    )
 
 
 def go(root: Path) -> Stack | None:
     if not (root / "go.mod").is_file():
         return None
     checks = [
-        Entry("gofmt", "format", "commit", "Go files match gofmt formatting.",
-              'out=$(gofmt -l .); test -z "$out" || { printf "%s\\n" "$out"; exit 1; }',
-              fix="gofmt -w .",
-              canary=("__canary__.go", "package main\nfunc canary(){}\n", "__canary__.go")),
-        Entry("golangci-lint", "lint", "commit", "golangci-lint passes without issues.", "golangci-lint run",
-              canary=("__canary__.go", "package main\n\nfunc __canaryUnused() {}\n", "__canaryUnused")),
-        Entry("go-test", "test", "push", "Go tests pass with the race detector.", "go test -race ./...",
-              canary=("__canary___test.go",
-                      'package main\n\nimport "testing"\n\nfunc TestCanary(t *testing.T) { t.Fatal("c") }\n',
-                      "")),
+        Entry(
+            "gofmt",
+            "format",
+            "commit",
+            "Go files match gofmt formatting.",
+            'out=$(gofmt -l .); test -z "$out" || { printf "%s\\n" "$out"; exit 1; }',
+            fix="gofmt -w .",
+            canary=("agent_ready_canary/__canary__.go", "package canary\nfunc canary(){}\n", "__canary__.go"),
+        ),
+        Entry(
+            "golangci-lint",
+            "lint",
+            "commit",
+            "golangci-lint passes without issues.",
+            "golangci-lint run",
+            canary=("agent_ready_canary/__canary__.go", "package canary\n\nfunc __canaryUnused() {}\n", "__canaryUnused"),
+        ),
+        Entry(
+            "go-test",
+            "test",
+            "push",
+            "Go tests pass with the race detector.",
+            "go test -race ./...",
+            canary=(
+                "agent_ready_canary/__canary___test.go",
+                'package canary\n\nimport "testing"\n\nfunc TestCanary(t *testing.T) { t.Fatal("c") }\n',
+                "TestCanary",
+            ),
+        ),
     ]
+    install_lint = (
+        "      - name: Install golangci-lint\n"
+        "        env:\n"
+        f"          VERSION: {GOLANGCI_LINT}\n"
+        "        run: |\n"
+        "          tmp=$(mktemp -d)\n"
+        "          trap 'rm -rf \"$tmp\"' EXIT\n"
+        '          base="https://github.com/golangci/golangci-lint/releases/download/v${VERSION}"\n'
+        '          curl -sSfL -o "$tmp/golangci-lint.tar.gz" "$base/golangci-lint-${VERSION}-linux-amd64.tar.gz"\n'
+        '          curl -sSfL -o "$tmp/checksums.txt" "$base/golangci-lint-${VERSION}-checksums.txt"\n'
+        '          (cd "$tmp" && grep "golangci-lint-${VERSION}-linux-amd64.tar.gz" checksums.txt '
+        "| sed 's/golangci-lint-.*tar.gz/golangci-lint.tar.gz/' | sha256sum --check)\n"
+        '          sudo tar -xzf "$tmp/golangci-lint.tar.gz" --strip-components=1 -C /usr/local/bin '
+        '"golangci-lint-${VERSION}-linux-amd64/golangci-lint"\n'
+    )
     steps = [
         "      - uses: {actions/setup-go}\n        with:\n          go-version-file: go.mod\n          cache: true\n",
-        "      - run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest\n",
-        '      - run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"\n',
+        install_lint,
     ]
     return Stack("go", checks, steps, ["gomod"])
 
 
+def _rust_canary_path(root: Path, cargo_text: str) -> tuple[str, list[str]]:
+    match = re.search(r"members\s*=\s*\[([^\]]*)\]", cargo_text, re.DOTALL)
+    if match:
+        for member in re.findall(r'["\']([^"\']+)["\']', match.group(1)):
+            if any(ch in member for ch in "*?["):
+                continue
+            if (root / member / "Cargo.toml").is_file():
+                return f"{member.rstrip('/')}/tests/__canary__.rs", []
+    note = "virtual Cargo workspace detected: move rust canaries into a member crate's tests/__canary__.rs"
+    return "tests/__canary__.rs", [note]
+
+
 def rust(root: Path) -> Stack | None:
-    if not (root / "Cargo.toml").is_file():
+    cargo = root / "Cargo.toml"
+    if not cargo.is_file():
         return None
+    cargo_text = cargo.read_text()
+    virtual = "[workspace]" in cargo_text and "[package]" not in cargo_text
+    if virtual:
+        canary_path, notes = _rust_canary_path(root, cargo_text)
+        clippy_cmd = "cargo clippy --workspace --all-targets -- -D warnings"
+        test_cmd = "cargo test --workspace"
+    else:
+        canary_path, notes = "tests/__canary__.rs", []
+        clippy_cmd = "cargo clippy --all-targets -- -D warnings"
+        test_cmd = "cargo test"
     checks = [
-        Entry("rustfmt", "format", "commit", "Rust files match rustfmt formatting.", "cargo fmt --check",
-              fix="cargo fmt",
-              canary=("tests/__canary__.rs", "pub fn canary(){}\n", "canary")),
-        Entry("clippy", "lint", "commit", "Clippy passes with warnings denied.",
-              "cargo clippy --all-targets -- -D warnings",
-              canary=("tests/__canary__.rs", "pub fn canary() { let x = 1; }\n", "unused_variables")),
-        Entry("cargo-test", "test", "push", "Rust unit and integration tests pass.", "cargo test",
-              canary=("tests/__canary__.rs", "#[test]\nfn test_canary() {\n    assert_eq!(1, 2);\n}\n", "test_canary")),
+        Entry(
+            "rustfmt",
+            "format",
+            "commit",
+            "Rust files match rustfmt formatting.",
+            "cargo fmt --check",
+            fix="cargo fmt",
+            canary=(canary_path, "pub fn canary(){}\n", "canary"),
+        ),
+        Entry(
+            "clippy",
+            "lint",
+            "commit",
+            "Clippy passes with warnings denied.",
+            clippy_cmd,
+            canary=(canary_path, "pub fn canary() { let x = 1; }\n", "unused_variables"),
+        ),
+        Entry(
+            "cargo-test",
+            "test",
+            "push",
+            "Rust unit and integration tests pass.",
+            test_cmd,
+            canary=(canary_path, "#[test]\nfn test_canary() {\n    assert_eq!(1, 2);\n}\n", "test_canary"),
+        ),
     ]
     steps = [
         "      - run: rustup component add clippy rustfmt\n",
         "      - uses: {Swatinem/rust-cache}\n",
     ]
-    return Stack("rust", checks, steps, ["cargo"])
+    return Stack("rust", checks, steps, ["cargo"], notes=notes)
 
 
 DETECTORS = {"node": node, "python": python, "swift": swift, "go": go, "rust": rust}
 MANIFESTS = (
-    "package.json", "pyproject.toml", "Package.swift", "go.mod", "Cargo.toml",
-    "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "CMakeLists.txt", "mix.exs",
+    "package.json",
+    "pyproject.toml",
+    "Package.swift",
+    "go.mod",
+    "Cargo.toml",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "Gemfile",
+    "CMakeLists.txt",
+    "mix.exs",
 )
 OTHER_MANIFEST_HINTS = {
     "pom.xml": "Maven project detected: add formatting, static analysis (SpotBugs/ErrorProne), and `mvn test` to checks.json",
@@ -242,22 +486,67 @@ PRUNE = {"node_modules", "vendor", "third_party", ".build", ".venv", "dist", "bu
 
 
 def nested_manifests(root: Path) -> list[str]:
-    tracked = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"],
-                             cwd=root, capture_output=True, text=True, check=False).stdout.splitlines()
+    tracked = subprocess.run(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.splitlines()
     return sorted(
-        path for path in tracked
+        path
+        for path in tracked
         if "/" in path and path.rsplit("/", 1)[-1] in MANIFESTS and not PRUNE & set(path.split("/")[:-1])
     )
+
+
+def default_branch(root: Path) -> str:
+    remote_head = subprocess.run(
+        ["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if remote_head.returncode == 0:
+        branch = remote_head.stdout.strip().removeprefix("origin/")
+        if branch:
+            return branch
+    current = subprocess.run(
+        ["git", "branch", "--show-current"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if current.returncode == 0 and current.stdout.strip() in ("main", "master"):
+        return current.stdout.strip()
+    return "main"
 
 
 def latest_pin(repo: str, offline: bool) -> str:
     if offline:
         return f"{repo}@main"
-    proc = subprocess.run(["git", "ls-remote", "--tags", f"https://github.com/{repo}"],
-                          capture_output=True, text=True, check=False, timeout=30)
+    try:
+        proc = subprocess.run(
+            ["git", "ls-remote", "--tags", f"https://github.com/{repo}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"  warning: could not resolve {repo} ({exc}); falling back to {repo}@main", file=sys.stderr)
+        return f"{repo}@main"
+    if proc.returncode != 0:
+        print(f"  warning: git ls-remote failed for {repo}; falling back to {repo}@main", file=sys.stderr)
+        return f"{repo}@main"
     tags: dict[int, str] = {}
     for line in proc.stdout.splitlines():
-        sha, ref = line.split("\t")
+        parts = line.split("\t")
+        if len(parts) != 2:
+            continue
+        sha, ref = parts
         match = re.fullmatch(r"refs/tags/v(\d+)(\^\{\})?", ref)
         if match and (match.group(2) or int(match.group(1)) not in tags):
             tags[int(match.group(1))] = sha
@@ -267,18 +556,20 @@ def latest_pin(repo: str, offline: bool) -> str:
     return f"{repo}@{tags[major]} # v{major}"
 
 
-def render_workflow(stacks: list[Stack], pins: dict[str, str]) -> str:
+def render_workflow_template(stacks: list[Stack], branch: str = "main") -> str:
     linux_steps = "".join(step for s in stacks for step in s.ci_steps)
     gitleaks = (
         "      - name: Install gitleaks\n"
         "        env:\n"
         f"          VERSION: {GITLEAKS}\n"
         "        run: |\n"
+        "          tmp=$(mktemp -d)\n"
+        "          trap 'rm -rf \"$tmp\"' EXIT\n"
         '          base="https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}"\n'
-        '          curl -sSfLO "$base/gitleaks_${VERSION}_linux_x64.tar.gz"\n'
-        '          curl -sSfLO "$base/gitleaks_${VERSION}_checksums.txt"\n'
-        "          sha256sum --check --ignore-missing \"gitleaks_${VERSION}_checksums.txt\"\n"
-        '          sudo tar -xzf "gitleaks_${VERSION}_linux_x64.tar.gz" -C /usr/local/bin gitleaks\n'
+        '          curl -sSfL -o "$tmp/gitleaks_${VERSION}_linux_x64.tar.gz" "$base/gitleaks_${VERSION}_linux_x64.tar.gz"\n'
+        '          curl -sSfL -o "$tmp/gitleaks_${VERSION}_checksums.txt" "$base/gitleaks_${VERSION}_checksums.txt"\n'
+        '          (cd "$tmp" && sha256sum --check --ignore-missing "gitleaks_${VERSION}_checksums.txt")\n'
+        '          sudo tar -xzf "$tmp/gitleaks_${VERSION}_linux_x64.tar.gz" -C /usr/local/bin gitleaks\n'
     )
     run = (
         "      - name: Run checks\n"
@@ -302,18 +593,26 @@ def render_workflow(stacks: list[Stack], pins: dict[str, str]) -> str:
     )
     text = (
         "name: checks\n\n"
-        "on:\n  pull_request:\n  push:\n    branches: [main]\n  workflow_dispatch:\n\n"
+        f"on:\n  pull_request:\n  push:\n    branches: [{branch}]\n  workflow_dispatch:\n\n"
         "permissions:\n  contents: read\n\n"
         "concurrency:\n  group: checks-${{ github.ref }}\n  cancel-in-progress: true\n\n"
-        "jobs:\n  checks:\n    runs-on: ubuntu-latest\n" + head +
-        "      - uses: {astral-sh/setup-uv}\n        with:\n          enable-cache: true\n" +
-        linux_steps + gitleaks + run.format(flags="", suffix="")
+        "jobs:\n  checks:\n    runs-on: ubuntu-latest\n"
+        + head
+        + "      - uses: {astral-sh/setup-uv}\n        with:\n          enable-cache: true\n"
+        + linux_steps
+        + gitleaks
+        + run.format(flags="", suffix="")
     )
     macos = "".join(step for s in stacks for step in s.macos_steps)
     if macos:
         job = run.format(flags=" --platform-only", suffix="-macos")
         text += "\n  checks-macos:\n    runs-on: macos-latest\n" + head + macos + job
-    return re.sub(r"\{([\w.-]+/[\w.-]+)\}", lambda m: pins[m.group(1)], text)
+    return text
+
+
+def render_workflow(stacks: list[Stack], pins: dict[str, str], branch: str = "main") -> str:
+    template = render_workflow_template(stacks, branch)
+    return re.sub(r"\{([\w.-]+/[\w.-]+)\}", lambda m: pins[m.group(1)], template)
 
 
 def render_dependabot(ecosystems: list[str]) -> str:
@@ -325,14 +624,41 @@ def render_dependabot(ecosystems: list[str]) -> str:
     return "version: 2\nupdates:\n" + entries
 
 
-def copy_kit(root: Path) -> list[str]:
+def is_executable_target(source: Path, rel: Path) -> bool:
+    if rel.suffix.lower() in NON_EXEC_SUFFIXES:
+        return False
+    in_script_dir = rel.parts[0] in ("scripts", ".githooks") or (
+        len(rel.parts) >= 2 and rel.parts[0] == ".claude" and rel.parts[1] == "hooks"
+    )
+    source_exec = bool(source.stat().st_mode & stat.S_IXUSR)
+    return in_script_dir or source_exec
+
+
+def copy_with_mode(source: Path, target: Path, rel: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    mode = target.stat().st_mode
+    if is_executable_target(source, rel):
+        target.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    else:
+        target.chmod(mode & ~(stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+
+
+def copy_kit(
+    root: Path,
+    include_hooks: bool = True,
+    include_claude: bool = True,
+    include_cursor: bool = True,
+) -> list[str]:
     written: list[str] = []
     for source in sorted(p for p in KIT.rglob("*") if p.is_file()):
         rel = source.relative_to(KIT)
-        target = root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
-        target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        top = rel.parts[0]
+        if (top == ".githooks" and not include_hooks) or (top == ".claude" and not include_claude) or (
+            top == ".cursor" and not include_cursor
+        ):
+            continue
+        copy_with_mode(source, root / rel, rel)
         written.append(str(rel))
     return written
 
@@ -387,19 +713,96 @@ def upsert_agents(root: Path) -> str:
     return "updated" if updated != text else "unchanged"
 
 
-def create_once(path: Path, content: str) -> str:
-    if path.exists():
+def write_text_file(path: Path, content: str, force: bool = False) -> str:
+    existed = path.exists()
+    if existed and not force:
         return "kept"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
-    return "created"
+    return "overwrote" if existed else "created"
 
 
-def emit_notes(root: Path, stacks: list[Stack]) -> None:
-    dirs = subprocess.run(["git", "rev-parse", "--git-dir", "--git-common-dir"], cwd=root,
-                          capture_output=True, text=True, check=True).stdout.split()
-    if Path(root, dirs[0]).resolve() != Path(root, dirs[1]).resolve():
-        print("  note: this is a linked worktree; core.hooksPath is shared, so other checkouts run .githooks once merged")
+def copy_editable_file(source: Path, target: Path, rel: Path, force: bool = False) -> str:
+    existed = target.exists()
+    if existed and not force:
+        return "kept"
+    copy_with_mode(source, target, rel)
+    return "overwrote" if existed else "wrote"
+
+
+def copy_tree_pieces(base: Path, root: Path, force: bool = False) -> list[tuple[str, str]]:
+    if not base.is_dir():
+        return []
+    results: list[tuple[str, str]] = []
+    for source in sorted(p for p in base.rglob("*") if p.is_file()):
+        rel = source.relative_to(base)
+        status = copy_editable_file(source, root / rel, rel, force)
+        results.append((status, str(rel)))
+    return results
+
+
+def ensure_claude_md(root: Path) -> None:
+    claude = root / "CLAUDE.md"
+    if not claude.exists():
+        claude.write_text("@AGENTS.md\n")
+        print("  created CLAUDE.md importing AGENTS.md")
+    elif "@AGENTS.md" not in claude.read_text():
+        print("  note: CLAUDE.md does not import AGENTS.md; add `@AGENTS.md` so Claude Code loads the checks block")
+
+
+def configure_harness(root: Path, include_claude: bool, include_cursor: bool, include_agents: bool) -> None:
+    if include_claude:
+        print(f"  {'merged' if merge_settings(root) else 'kept'} .claude/settings.json hooks")
+    if include_agents:
+        print(f"  {upsert_agents(root)} AGENTS.md checks block")
+    if include_claude:
+        ensure_claude_md(root)
+    if include_cursor and (root / ".cursor" / "rules" / "agent-ready.mdc").is_file():
+        print("  configured .cursor/rules/agent-ready.mdc")
+
+
+def copy_init_configs(root: Path, stacks: list[Stack]) -> None:
+    allowlist_src = PRESETS / "universal" / ".checks-md-allowlist"
+    if allowlist_src.is_file():
+        status = copy_editable_file(allowlist_src, root / ".checks-md-allowlist", Path(".checks-md-allowlist"))
+        print(f"  {status} .checks-md-allowlist")
+    for stack in stacks[1:]:
+        preset = STACK_TO_PRESET.get(stack.name)
+        if not preset:
+            continue
+        for status, rel in copy_tree_pieces(PRESETS / preset, root):
+            print(f"  {status} {rel}")
+        if preset == "python" and (root / "pyproject.toml").is_file() and (root / "pyproject.checks.toml").is_file():
+            print("  note: merge [tool.ruff] and [tool.basedpyright] from pyproject.checks.toml into pyproject.toml")
+
+
+def write_ci(root: Path, stacks: list[Stack], offline: bool, force: bool = False) -> None:
+    workflow = root / ".github" / "workflows" / "checks.yml"
+    if not workflow.exists() or force:
+        template = render_workflow_template(stacks, default_branch(root))
+        repos = list(dict.fromkeys(re.findall(r"\{([\w.-]+/[\w.-]+)\}", template)))
+        pins = {repo: latest_pin(repo, offline) for repo in repos}
+        rendered = re.sub(r"\{([\w.-]+/[\w.-]+)\}", lambda m: pins[m.group(1)], template)
+        status = write_text_file(workflow, rendered, force)
+        print(f"  {status} .github/workflows/checks.yml")
+    else:
+        print("  kept .github/workflows/checks.yml")
+    ecosystems = [e for s in stacks for e in s.dependabot]
+    dep_status = write_text_file(root / ".github" / "dependabot.yml", render_dependabot(ecosystems), force)
+    print(f"  {dep_status} .github/dependabot.yml")
+
+
+def emit_notes(root: Path, stacks: list[Stack], include_hooks: bool) -> None:
+    if include_hooks:
+        dirs = subprocess.run(
+            ["git", "rev-parse", "--git-dir", "--git-common-dir"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        if len(dirs) >= 2 and Path(root, dirs[0]).resolve() != Path(root, dirs[1]).resolve():
+            print("  note: this is a linked worktree; core.hooksPath is shared, so other checkouts run .githooks once merged")
     for note in (n for s in stacks for n in s.notes):
         print(f"  note: {note}")
     for filename, hint in OTHER_MANIFEST_HINTS.items():
@@ -407,22 +810,39 @@ def emit_notes(root: Path, stacks: list[Stack]) -> None:
             print(f"  note: {hint}")
     for manifest in nested_manifests(root):
         print(f"  note: {manifest} is a nested project; add its checks with `cd {manifest.rsplit('/', 1)[0]} && ...`")
+    if shutil.which("gitleaks") is None:
+        print("  note: gitleaks not found in PATH; install gitleaks so the secrets check runs locally")
+    if shutil.which("shellcheck") is None and shutil.which("uvx") is None:
+        print("  note: neither shellcheck nor uvx found in PATH; install shellcheck or uv for local shellcheck runs")
+    if shutil.which("actionlint") is None and shutil.which("uvx") is None:
+        print("  note: neither actionlint nor uvx found in PATH; install actionlint or uv for local actionlint runs")
 
 
-def init(root: Path, forced: list[str], offline: bool) -> int:
-    if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root, capture_output=True, check=False).returncode:
-        print(f"{root} is not a git repository; run git init first", file=sys.stderr)
-        return 2
+def detect_stacks(root: Path, forced: tuple[str, ...]) -> list[Stack] | None:
     stacks = [universal()]
     for name, detect in DETECTORS.items():
         found = detect(root)
         if found is None and name in forced:
             print(f"--stack {name}: nothing detected yet; create the project manifest first", file=sys.stderr)
-            return 2
+            return None
         if found:
             stacks.append(found)
+    return stacks
+
+
+def init(root: Path, opts: InitOptions) -> int:
+    if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root, capture_output=True, check=False).returncode:
+        print(f"{root} is not a git repository; run git init first", file=sys.stderr)
+        return 2
+    stacks = detect_stacks(root, opts.forced)
+    if stacks is None:
+        return 2
     print("stacks: " + (", ".join(s.name for s in stacks[1:]) or "none detected"))
-    for path in copy_kit(root):
+    include_hooks = not opts.no_hooks
+    include_claude = opts.harness in ("auto", "all", "claude")
+    include_cursor = opts.harness in ("all", "cursor") or (opts.harness == "auto" and (root / ".cursor").is_dir())
+    include_agents = opts.harness != "none"
+    for path in copy_kit(root, include_hooks=include_hooks, include_claude=include_claude, include_cursor=include_cursor):
         print(f"  wrote {path}")
     suggested = [c for s in stacks for c in s.checks]
     registry = root / "checks.json"
@@ -434,35 +854,313 @@ def init(root: Path, forced: list[str], offline: bool) -> int:
     else:
         registry.write_text(json.dumps({"checks": [c.json() for c in suggested]}, indent=2) + "\n")
         print(f"  created checks.json with {len(suggested)} checks")
-    pins = {repo: latest_pin(repo, offline) for repo in ACTIONS}
-    workflow = root / ".github" / "workflows" / "checks.yml"
-    print(f"  {create_once(workflow, render_workflow(stacks, pins))} .github/workflows/checks.yml")
-    ecosystems = [e for s in stacks for e in s.dependabot]
-    print(f"  {create_once(root / '.github/dependabot.yml', render_dependabot(ecosystems))} .github/dependabot.yml")
-    print(f"  {'merged' if merge_settings(root) else 'kept'} .claude/settings.json hooks")
-    print(f"  {upsert_agents(root)} AGENTS.md checks block")
-    claude = root / "CLAUDE.md"
-    if not claude.exists():
-        claude.write_text("@AGENTS.md\n")
-        print("  created CLAUDE.md importing AGENTS.md")
-    elif "@AGENTS.md" not in claude.read_text():
-        print("  note: CLAUDE.md does not import AGENTS.md; add `@AGENTS.md` so Claude Code loads the checks block")
-    subprocess.run(["git", "config", "core.hooksPath", ".githooks"], cwd=root, check=True)
-    print("  set core.hooksPath to .githooks")
-    emit_notes(root, stacks)
+    if opts.with_configs:
+        copy_init_configs(root, stacks)
+    if not opts.no_ci:
+        write_ci(root, stacks, opts.offline)
+    configure_harness(root, include_claude, include_cursor, include_agents)
+    if include_hooks:
+        subprocess.run(["git", "config", "core.hooksPath", ".githooks"], cwd=root, check=True)
+        print("  set core.hooksPath to .githooks")
+    emit_notes(root, stacks, include_hooks)
     return 0
 
 
-def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="agent-ready", description="Install the agent-ready check kit.")
+def register_check_entry(root: Path, entry: Entry) -> None:
+    registry = root / "checks.json"
+    if not registry.is_file():
+        return
+    data = cast("dict[str, object]", json.loads(registry.read_text()))
+    entries = cast("list[dict[str, object]]", data.setdefault("checks", []))
+    if any(existing.get("id") == entry.id for existing in entries):
+        print(f"  kept {entry.id} in checks.json")
+        return
+    entries.append(entry.json())
+    registry.write_text(json.dumps(data, indent=2) + "\n")
+    print(f"  added {entry.id} to checks.json")
+
+
+def _add_universal_or_boundary(root: Path, piece: str, force: bool) -> None:
+    rel = Path("scripts") / "checks" / piece
+    status = copy_editable_file(KIT / rel, root / rel, rel, force)
+    print(f"  {status} {rel}")
+    if piece == "boundary":
+        b_rel = Path(".checks-boundaries.json")
+        b_src = PRESETS / "universal" / b_rel
+        if b_src.is_file():
+            print(f"  {copy_editable_file(b_src, root / b_rel, b_rel, force)} {b_rel}")
+        entry = Entry("boundary", "boundary", "commit", "Module and import boundaries hold.", "scripts/checks/boundary")
+        register_check_entry(root, entry)
+        return
+    universal_map = {entry.id: entry for entry in universal().checks}
+    if piece in universal_map:
+        register_check_entry(root, universal_map[piece])
+
+
+def _add_preset(root: Path, name: str, force: bool) -> None:
+    for status, rel in copy_tree_pieces(PRESETS / name, root, force):
+        print(f"  {status} {rel}")
+    if name == "python" and (root / "pyproject.toml").is_file() and (root / "pyproject.checks.toml").is_file():
+        print("  note: merge [tool.ruff] and [tool.basedpyright] from pyproject.checks.toml into pyproject.toml")
+
+
+def _add_template(root: Path, name: str, force: bool) -> None:
+    for status, rel in copy_tree_pieces(TEMPLATES / name, root, force):
+        print(f"  {status} {rel}")
+    if name == "verify":
+        entry = Entry(
+            "verify-smoke",
+            "verify",
+            "ci",
+            "Smoke verification passes across mapped features.",
+            "scripts/verify-smoke",
+        )
+        register_check_entry(root, entry)
+    elif name == "formal":
+        entry = Entry("verify-formal", "formal", "ci", "Formal model invariants hold.", "scripts/verify-formal")
+        register_check_entry(root, entry)
+
+
+def _add_harness_or_hooks(root: Path, piece: str, force: bool) -> None:
+    if piece == "harness:claude":
+        for src in sorted(p for p in (KIT / ".claude").rglob("*") if p.is_file()):
+            rel = src.relative_to(KIT)
+            print(f"  {copy_editable_file(src, root / rel, rel, force)} {rel}")
+        print(f"  {'merged' if merge_settings(root) else 'kept'} .claude/settings.json hooks")
+        print(f"  {upsert_agents(root)} AGENTS.md checks block")
+        ensure_claude_md(root)
+    elif piece == "harness:cursor":
+        rel = Path(".cursor") / "rules" / "agent-ready.mdc"
+        print(f"  {copy_editable_file(KIT / rel, root / rel, rel, force)} {rel}")
+        print(f"  {upsert_agents(root)} AGENTS.md checks block")
+    elif piece == "harness:agents":
+        print(f"  {upsert_agents(root)} AGENTS.md checks block")
+    elif piece == "hooks:git":
+        for src in sorted(p for p in (KIT / ".githooks").rglob("*") if p.is_file()):
+            rel = src.relative_to(KIT)
+            print(f"  {copy_editable_file(src, root / rel, rel, force)} {rel}")
+        if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root, capture_output=True, check=False).returncode == 0:
+            subprocess.run(["git", "config", "core.hooksPath", ".githooks"], cwd=root, check=True)
+            print("  set core.hooksPath to .githooks")
+
+
+def add_pieces(root: Path, pieces: list[str], force: bool, offline: bool) -> int:
+    unknown = [p for p in pieces if p not in VALID_PIECES]
+    if unknown:
+        valid = ", ".join(sorted(VALID_PIECES))
+        print(
+            f"unknown piece(s): {', '.join(unknown)}\nvalid pieces: {valid}\nrun `agent-ready list` to browse.",
+            file=sys.stderr,
+        )
+        return 2
+    for piece in pieces:
+        if piece == "runner":
+            rel = Path("scripts") / "check"
+            print(f"  {copy_editable_file(KIT / rel, root / rel, rel, force)} {rel}")
+        elif piece == "boundary" or piece in UNIVERSAL_CHECK_IDS:
+            _add_universal_or_boundary(root, piece, force)
+        elif piece.startswith("preset:"):
+            _add_preset(root, piece.split(":", 1)[1], force)
+        elif piece.startswith("template:"):
+            _add_template(root, piece.split(":", 1)[1], force)
+        elif piece.startswith("harness:") or piece == "hooks:git":
+            _add_harness_or_hooks(root, piece, force)
+        elif piece == "ci:github":
+            stacks = [universal(), *(s for detect in DETECTORS.values() if (s := detect(root)) is not None)]
+            write_ci(root, stacks, offline, force)
+    return 0
+
+
+def list_catalog() -> int:
+    sections = [
+        ("Core runner", [("runner", "Portable check runner (scripts/check)")]),
+        (
+            "Universal checks",
+            [
+                ("no-new-comments", "Block new narrating comments across 30+ languages"),
+                ("no-unsolicited-markdown", "Block stray markdown notes outside approved paths"),
+                ("baseline-ratchet", "Ensure baseline debt and suppression files never grow"),
+                ("boundary", "Enforce folder/import boundaries via .checks-boundaries.json"),
+                ("secrets", "Scan staged/CI diffs with gitleaks"),
+                ("shellcheck", "Lint shell scripts with shellcheck or uvx"),
+                ("actionlint", "Validate GitHub Actions workflows with actionlint or uvx"),
+            ],
+        ),
+        (
+            "Stack presets",
+            [
+                ("preset:ts", "TypeScript/ESLint/Prettier/Knip starter configs"),
+                ("preset:python", "Ruff and basedpyright starter config (pyproject.checks.toml)"),
+                ("preset:go", "Strict .golangci.yml preset"),
+                ("preset:rust", "Strict clippy.toml and Cargo.lints.toml presets"),
+                ("preset:swift", "Strict .swiftlint.yml preset"),
+                ("preset:universal", "Allowlist and boundary rule templates"),
+            ],
+        ),
+        (
+            "Templates",
+            [
+                ("template:verify", "Feature map (docs/feature-map.md) + smoke verification script"),
+                ("template:formal", "Starter TLA+ model (formal/Model.tla, Model.cfg) + verifier script"),
+            ],
+        ),
+        (
+            "Harnesses",
+            [
+                ("harness:claude", "AGENTS.md + CLAUDE.md + .claude/hooks/ + .claude/settings.json"),
+                ("harness:cursor", "AGENTS.md + .cursor/rules/agent-ready.mdc"),
+                ("harness:agents", "AGENTS.md checks block only"),
+            ],
+        ),
+        (
+            "Hooks & CI",
+            [
+                ("hooks:git", "Git pre-commit/pre-push hooks (.githooks) and core.hooksPath"),
+                ("ci:github", "SHA-pinned .github/workflows/checks.yml and dependabot.yml"),
+            ],
+        ),
+    ]
+    for title, items in sections:
+        print(f"{title}:")
+        for name, desc in items:
+            print(f"  {name:<26} {desc}")
+    return 0
+
+
+def _doctor_check_registry(root: Path) -> bool:
+    registry = root / "checks.json"
+    if not registry.is_file():
+        print("[fail] checks.json missing")
+        return False
+    try:
+        json.loads(registry.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"[fail] checks.json invalid JSON: {exc}")
+        return False
+    check_bin = root / "scripts" / "check"
+    if not check_bin.is_file():
+        print("[fail] checks.json present, but scripts/check is missing to validate it")
+        return False
+    listed = subprocess.run([str(check_bin), "--list"], cwd=root, capture_output=True, text=True, check=False)
+    if listed.returncode != 0:
+        detail = (listed.stderr or listed.stdout).strip().splitlines()
+        msg = detail[0] if detail else f"exit {listed.returncode}"
+        print(f"[fail] scripts/check --list failed: {msg}")
+        return False
+    print("[ok]   checks.json valid (scripts/check --list succeeded)")
+    return True
+
+
+def _doctor_check_git(root: Path) -> bool:
+    git_ok = subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root, capture_output=True, check=False).returncode == 0
+    if not git_ok:
+        print("[fail] not a git repository")
+        return False
+    print("[ok]   git repository present")
+    hooks_path = subprocess.run(
+        ["git", "config", "--get", "core.hooksPath"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    if hooks_path == ".githooks":
+        print("[ok]   core.hooksPath is .githooks")
+    else:
+        print(f"[warn] core.hooksPath is {hooks_path or 'unset'} (expected .githooks)")
+    return True
+
+
+def _doctor_check_binaries() -> bool:
+    ok = True
+    if shutil.which("python3"):
+        print("[ok]   python3 found in PATH")
+    else:
+        print("[fail] python3 not found in PATH")
+        ok = False
+    if shutil.which("gitleaks"):
+        print("[ok]   gitleaks found in PATH")
+    else:
+        print("[warn] gitleaks missing from PATH (secrets check needs gitleaks)")
+    for tool in ("shellcheck", "actionlint"):
+        if shutil.which(tool):
+            print(f"[ok]   {tool} found in PATH")
+        elif shutil.which("uvx"):
+            print(f"[ok]   uvx found in PATH (runs {tool})")
+        else:
+            print(f"[warn] neither {tool} nor uvx found in PATH")
+    return ok
+
+
+def doctor(root: Path) -> int:
+    failures = 0
+    if not _doctor_check_git(root):
+        failures += 1
+    check_bin = root / "scripts" / "check"
+    if check_bin.is_file() and (check_bin.stat().st_mode & stat.S_IXUSR):
+        print("[ok]   scripts/check exists and is executable")
+    elif check_bin.is_file():
+        print("[fail] scripts/check exists but is not executable (run chmod +x scripts/check)")
+        failures += 1
+    else:
+        print("[fail] scripts/check missing")
+        failures += 1
+    if not _doctor_check_registry(root):
+        failures += 1
+    if not _doctor_check_binaries():
+        failures += 1
+    agents_ok = (root / "AGENTS.md").is_file()
+    print(f"[{'ok' if agents_ok else 'warn'}] AGENTS.md {'present' if agents_ok else 'missing'}")
+    claude_ok = (root / ".claude" / "settings.json").is_file()
+    print(f"[{'ok' if claude_ok else 'warn'}] .claude/ {'configured' if claude_ok else 'not configured'}")
+    cursor_ok = (root / ".cursor" / "rules").is_dir() and any((root / ".cursor" / "rules").iterdir())
+    print(f"[{'ok' if cursor_ok else 'warn'}] .cursor/rules/ {'present' if cursor_ok else 'not configured'}")
+    return 1 if failures else 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="agent-ready", description="Install and compose the agent-ready check kit.")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("list", help="list available modular pieces")
+
     init_parser = sub.add_parser("init", help="install or update the kit; safe to rerun")
     init_parser.add_argument("repo", nargs="?", default=".", type=Path)
     init_parser.add_argument("--stack", action="append", default=[], choices=sorted(DETECTORS),
                              help="fail unless this stack is detected")
     init_parser.add_argument("--offline", action="store_true", help="skip resolving action SHAs")
-    args = parser.parse_args(argv)
-    return init(args.repo.resolve(), args.stack, args.offline)
+    init_parser.add_argument("--with-configs", action="store_true", help="copy missing starter presets for detected stacks")
+    init_parser.add_argument("--harness", choices=HARNESS_CHOICES, default="auto", help="select agent harness integration")
+    init_parser.add_argument("--no-ci", action="store_true", help="skip .github/workflows/checks.yml and dependabot.yml")
+    init_parser.add_argument("--no-hooks", action="store_true", help="skip .githooks and git core.hooksPath")
+
+    add_parser = sub.add_parser("add", help="cherry-pick modular pieces into a repo")
+    add_parser.add_argument("pieces", nargs="+", metavar="PIECE")
+    add_parser.add_argument("--repo", default=".", type=Path, help="target repository path")
+    add_parser.add_argument("--force", action="store_true", help="overwrite existing files")
+    add_parser.add_argument("--offline", action="store_true", help="skip resolving action SHAs for ci:github")
+
+    doctor_parser = sub.add_parser("doctor", help="diagnose local setup, tools, and harness wiring")
+    doctor_parser.add_argument("repo", nargs="?", default=".", type=Path)
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command == "list":
+        return list_catalog()
+    if args.command == "init":
+        opts = InitOptions(
+            forced=tuple(cast("list[str]", args.stack)),
+            offline=bool(args.offline),
+            with_configs=bool(args.with_configs),
+            harness=str(args.harness),
+            no_ci=bool(args.no_ci),
+            no_hooks=bool(args.no_hooks),
+        )
+        return init(cast("Path", args.repo).resolve(), opts)
+    if args.command == "add":
+        return add_pieces(cast("Path", args.repo).resolve(), cast("list[str]", args.pieces), bool(args.force), bool(args.offline))
+    return doctor(cast("Path", args.repo).resolve())
 
 
 if __name__ == "__main__":

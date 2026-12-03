@@ -1,0 +1,25 @@
+version: "2"
+
+linters:
+  enable:
+    - errcheck
+    - errorlint
+    - govet
+    - staticcheck
+    - unused
+    - revive
+    - depguard
+    - forbidigo
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: true
+    depguard:
+      rules:
+        main:
+          files:
+            - "$all"
+          deny: []
+    forbidigo:
+      analyze-types: true
+      forbid: []

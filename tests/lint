@@ -7,6 +7,8 @@ trap 'rm -rf "$work"' EXIT
 cp "$skill/kit/scripts/check" "$work/check.py"
 cp "$skill/kit/scripts/checks/no-new-comments" "$work/no_new_comments.py"
 cp "$skill/kit/scripts/checks/no-unsolicited-markdown" "$work/no_unsolicited_markdown.py"
+cp "$skill/kit/scripts/checks/baseline-ratchet" "$work/baseline_ratchet.py"
+cp "$skill/kit/scripts/checks/boundary" "$work/boundary.py"
 cp "$skill/kit/.claude/hooks/guard-git" "$work/guard_git.py"
 cp "$skill/kit/.claude/hooks/turn" "$work/turn.py"
 cp "$skill/bin/agent-ready" "$work/agent_ready.py"
@@ -29,5 +31,12 @@ cd "$work"
 status=0
 uvx ruff@0.14.0 check --output-format concise . || status=1
 uvx --from basedpyright==1.31.7 basedpyright . || status=1
-uvx --from shellcheck-py==0.11.0.1 shellcheck "$skill/kit/scripts/checks/secrets" "$skill/kit/.githooks/"* "$skill/tests/lint" || status=1
+uvx --from shellcheck-py==0.11.0.1 shellcheck \
+  "$skill/kit/scripts/checks/secrets" \
+  "$skill/kit/scripts/checks/shellcheck" \
+  "$skill/kit/scripts/checks/actionlint" \
+  "$skill/kit/.githooks/"* \
+  "$skill/templates/verify/scripts/verify-smoke" \
+  "$skill/templates/formal/scripts/verify-formal" \
+  "$skill/tests/lint" || status=1
 exit $status
