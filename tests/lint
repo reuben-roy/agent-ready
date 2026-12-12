@@ -4,6 +4,7 @@ skill=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+cp "$skill/kit/scripts/gate" "$work/gate.py"
 cp "$skill/kit/scripts/check" "$work/check.py"
 cp "$skill/kit/scripts/checks/no-new-comments" "$work/no_new_comments.py"
 cp "$skill/kit/scripts/checks/no-unsolicited-markdown" "$work/no_unsolicited_markdown.py"
@@ -13,6 +14,7 @@ cp "$skill/kit/.claude/hooks/guard-git" "$work/guard_git.py"
 cp "$skill/kit/.claude/hooks/turn" "$work/turn.py"
 cp "$skill/bin/agent-ready" "$work/agent_ready.py"
 cp "$skill/tests/test_kit.py" "$work/test_kit.py"
+cp "$skill/tests/test_gate.py" "$work/test_gate.py"
 cat > "$work/pyproject.toml" <<'TOML'
 [tool.ruff]
 line-length = 130

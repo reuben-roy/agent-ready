@@ -1,5 +1,12 @@
 # Roadmap
 
+## Current implementation
+
+- Local Git approval, a trusted-base gate, changed-test replay, targeted mutations and coverage for nested projects.
+- Optional GitHub Actions, bundled action pins, explicit ruleset preview and additive installation with readback.
+- Owner decisions, verified evidence paths and a regression benchmark with a complete Python installation.
+- Safer setup, stale canary invalidation, mandatory verification drivers and protection against new baseline debt.
+
 ## Completed in v0.2
 
 - **Artifact serving in `--ui` mode & stale artifact cleanup (`kit/scripts/check`):** `serve_ui` serves `.checks/` and allowlisted repo-relative verification artifacts with path-traversal protection, and `evaluate_check` clears `.checks/artifacts/<check_id>/` before each run.
@@ -12,6 +19,11 @@
 - **MIT License & repo polish:** added `LICENSE` and portable skill paths.
 
 ## Future Work
+
+- Independently hosted GitHub App or centrally administered workflow and stronger isolation for untrusted code. The current workflow needs external protection against edits.
+- Project-specific browser, desktop, mobile and API driver libraries and model-to-implementation adapters.
+- Broader compiler-backed analysis, automatic mutation selection and per-language discovery measurements.
+- Controlled comparisons of coding models with and without the gate, including false blocks, cost, time and manual intervention.
 
 - **Native Cursor/Codex pre-tool hook integration:** wire equivalent `guard-git` and turn-end checks natively for Cursor and Codex once their hook APIs stabilize, while keeping `.githooks` and CI as the universal backstop.
 - **Package manager distribution:** distribute `agent-ready` via `brew`, `uv tool install`, and `npx` alongside the git-clone skill installation.
