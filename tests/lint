@@ -15,6 +15,15 @@ cp "$skill/kit/.claude/hooks/turn" "$work/turn.py"
 cp "$skill/bin/agent-ready" "$work/agent_ready.py"
 cp "$skill/tests/test_kit.py" "$work/test_kit.py"
 cp "$skill/tests/test_gate.py" "$work/test_gate.py"
+cp "$skill/bin/sandbox" "$work/sandbox.py"
+cp "$skill/tests/compare_models.py" "$work/compare_models.py"
+cp "$skill/tests/test_sandbox.py" "$work/test_sandbox.py"
+cp "$skill/kit/scripts/verify-journey" "$work/verify_journey.py"
+cp "$skill/tests/test_extensions.py" "$work/test_extensions.py"
+cp "$skill/agent_ready/__init__.py" "$work/entry.py"
+cp "$skill/tests/stack_smoke.py" "$work/stack_smoke.py"
+cp "$skill/bin/adapter" "$work/adapter.py"
+cp "$skill/tests/test_journeys.py" "$work/test_journeys.py"
 cat > "$work/pyproject.toml" <<'TOML'
 [tool.ruff]
 line-length = 130
@@ -40,5 +49,6 @@ uvx --from shellcheck-py==0.11.0.1 shellcheck \
   "$skill/kit/.githooks/"* \
   "$skill/templates/verify/scripts/verify-smoke" \
   "$skill/templates/formal/scripts/verify-formal" \
+  "$skill/tests/packages" \
   "$skill/tests/lint" || status=1
 exit $status

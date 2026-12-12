@@ -1,6 +1,13 @@
 # Stack configuration
 
-`agent-ready init` writes the registry entries and CI steps. This file holds what init cannot decide: the tool configs that make each check strict. Ready-to-edit starter configs live in `presets/` (`ts`, `python`, `go`, `rust`, `swift`, `universal`). Run `agent-ready init --with-configs` to copy matching configs during setup, or install one directly with `agent-ready add preset:<stack>` (for example `agent-ready add preset:ts` or `agent-ready add preset:universal`). Install every tool as a pinned dev dependency so local runs and CI use the same version.
+`agent-ready init` writes the registry entries and CI steps. This file holds what init cannot decide: the tool configs that make each check strict. Ready-to-edit starter configs live in `presets/` (`ts`, `python`, `go`, `rust`, `swift`, `jvm`, `ruby`, `cmake`, `elixir`, `universal`). Run `agent-ready init --with-configs` to copy matching configs during setup, or install one directly with `agent-ready add preset:<stack>` (for example `agent-ready add preset:ts` or `agent-ready add preset:universal`). Install every tool as a pinned dev dependency so local runs and CI use the same version.
+
+## Additional build systems
+
+- Maven and Gradle use `preset:jvm`. Prefer the project wrapper. The starter assumes JUnit 5. Confirm the actual Java or Kotlin test source set, JDK and test engine. Merge the Maven compiler fragment or apply the Kotlin DSL script. Enable Kotlin warnings as errors in the project compiler settings.
+- Ruby uses `preset:ruby`. Pin Bundler, RuboCop and RSpec. Substitute the real test task and a matching canary for Minitest projects.
+- CMake uses `preset:cmake`. Use CMake 3.24+ for compiler warnings as errors and configure clang-tidy in the build. CTest runs in a temporary build directory and rejects empty discovery. Supply a targeted mutation of real compiled code for `ctest` before approving setup.
+- Elixir uses `preset:elixir`. Configure OTP, Elixir and Hex before dependency installation in CI. Confirm formatter inputs and ExUnit test paths.
 
 ## TypeScript and JavaScript
 
@@ -185,7 +192,7 @@ Unit tests check examples; add property-based, fuzz, and budget checks on `push`
 
 ## Formal verification and statecharts
 
-See [references/verification.md](references/verification.md) and `templates/formal/` (`agent-ready add template:formal`) for the full runtime and formal verification workflow. When a module has subtle concurrency, retry/idempotency, distributed sync, state machines, or non-trivial algorithmic invariants:
+See [references/verification.md](verification.md) and `templates/formal/` (`agent-ready add template:formal`) for the full runtime and formal verification workflow. When a module has subtle concurrency, retry/idempotency, distributed sync, state machines, or non-trivial algorithmic invariants:
 
 - **TLA+ (`tlc`):** model state machines and multi-step flows (`*.tla` + `*.cfg`), run `tlc` headlessly in `checks.json` (`layer: "formal"`, `tier: "ci"`), and export state-space / counterexample Mermaid `.mmd` diagrams into `$CHECK_ARTIFACTS_DIR`.
 - **Lean 4 (`lake build`):** prove core algorithmic invariants (e.g., layout/virtualization math, parser round-trips, scheduling bounds) with zero `sorry`s.

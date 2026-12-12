@@ -64,6 +64,41 @@ class RegressionBenchmark(unittest.TestCase):
         self.assertEqual(result["head"], sh(repo.root, "git", "rev-parse", "HEAD").stdout.strip())
         return output
 
+    def test_automatic_mutations_challenge_changed_lines(self) -> None:
+        repo = fixture(self)
+        rule = {"paths": ["orders.py"], "check": "orders", "limit": 3, "expect": "AssertionError"}
+        repo.write(".agent-ready.json", json.dumps({"auto_mutations": [rule]}))
+        base = commit(repo)
+        repo.write("orders.py", ORDER.replace("price * quantity", "(quantity) * price"))
+        commit(repo)
+        self.assertIn("caught a deliberate mistake", self.gate(repo, "Verified", "--base", base))
+        repo.write("orders.py", ORDER.replace("    return", "    if quantity < 1:\n        return 0\n    return"))
+        commit(repo)
+        self.assertIn("did not detect", self.gate(repo, "Blocked", "--base", base))
+
+    def test_compare_discovery_by_identity_even_when_counts_match(self) -> None:
+        repo = fixture(self)
+        script = ("import unittest\nfor suite in unittest.defaultTestLoader.discover('.'):\n"
+                  " for group in suite:\n  for test in group: print(test.id())")
+        rule = {"run": ["python3", "-B", "-c", script], "check": "orders", "pattern": "^(test_.+)$"}
+        repo.write(".agent-ready.json", json.dumps({"discovery": [rule]}))
+        base = commit(repo)
+        self.assertIn("discovered 1 tests", self.gate(repo, "Verified", "--base", base))
+        repo.write("test_orders.py", TEST.replace("test_total", "test_other"))
+        commit(repo)
+        self.assertIn("no longer discovers", self.gate(repo, "Needs your decision", "--base", base))
+
+    def test_required_workflow_only_accepts_pins(self) -> None:
+        repo = fixture(self)
+        cli = (str(INIT), "required-workflow", "--repository", "example/tools", "--commit", "a" * 40, "--image")
+        self.assertNotEqual(sh(repo.root, *cli, "tools:latest").returncode, 0)
+        workflow = sh(repo.root, *cli, "example/tools@sha256:" + "b" * 64)
+        workflow.check_returncode()
+        self.assertIn("python3 -I ../tools/bin/sandbox", workflow.stdout)
+        self.assertIn("merge_group", workflow.stdout)
+        self.assertNotIn("TRUSTED_", workflow.stdout)
+        self.assertNotIn("pull_request_target", workflow.stdout)
+
     def test_weakened_test_cannot_hide_regression(self) -> None:
         repo = fixture(self)
         repo.write("orders.py", ORDER.replace("*", "+"))
@@ -310,6 +345,7 @@ class PythonInstallation(unittest.TestCase):
         base = commit(repo)
         gate = sh(repo.root, str(INIT), "gate", "--setup")
         self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
+        self.assertIn("pytest discovered 1", gate.stdout)
         self.assertIn("10 passed", gate.stdout)
         self.assertIn("9 canaries", gate.stdout)
         repo.write("orders.py", ORDER.replace("*", "+"))
