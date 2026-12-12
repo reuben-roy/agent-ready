@@ -4,7 +4,7 @@ Give your coding agent one instruction.
 
 > Set up this project with `$agent-ready`. Find what users rely on, test it, and show me a deliberate mistake getting caught. Leave approvals and publishing to me.
 
-Agent Ready helps you answer two questions before accepting a change. **Does the software still work? Did the agent change the rules used to judge its work?**
+**You describe what should work. Your agent has to show its work.** Agent Ready sets up repeatable checks for coding mistakes, unused code and broken behavior. It also flags changes to the rules and tests used to judge the agent’s work.
 
 For example, three $25 items should cost $75. An agent could break the calculation and weaken the test to accept any positive amount. Agent Ready runs the old test against the new code and shows the wrong total in the owner report. For a new requirement, such as free shipping at $75, you also need a test for that new behavior.
 
@@ -20,9 +20,17 @@ git clone https://github.com/reuben-roy/agent-ready.git ~/.agents/skills/agent-r
 
 The setup agent should preserve your work, install checks for the actual project, run them against real examples, and show you what still needs attention. A new installation requires a separate owner review. **Never ask the implementing agent to approve its own baseline.**
 
+### When your agent says “done”
+
+Give it this follow-up prompt.
+
+> Check the exact change against my approved version. Show me what you tested, what broke, and what you couldn’t verify. For a bug fix, show the new test failing on the old version for the reason I reported, then passing on the fix.
+
+You can describe an outcome in ordinary language, such as “A negative order quantity should cost zero.” The agent turns that example into a test. Check the example and the evidence yourself. For important changes, keep a separate test under your control.
+
 ### What to look for
 
-Open `.checks/decision.html` after verification. It shows both commits, the request, changed files, failed checks, evidence and anything that needs judgment. A missing or outdated report is no proof of success.
+Open `.checks/decision.html` after verification. It shows both commits, the request, changed files, evidence and anything that needs judgment. Its **Code quality** section distinguishes checks that passed, failed or never ran. A missing or outdated report is no proof of success.
 
 | Decision | What to do |
 | --- | --- |
@@ -47,9 +55,13 @@ Local hooks can be bypassed by anyone with sufficient access. A project-owned wo
 
 ## What gets checked
 
+A passing test alone no longer qualifies a recognized project for setup. The gate checks for [required protections by project type](docs/gate.md#required-checks) and reports missing ones. The setup agent adapts them to the project.
+
+- **Coding mistakes and dead code.** Node projects get strict TypeScript or checked JavaScript, ESLint, Prettier, Knip and a production build when one is defined. Python gets Ruff, BasedPyright and a source scan for unused private helpers, unreachable statements, empty tests and silently ignored errors. Both get import rules to keep test dependencies out of production code.
+- **Evidence for a fix.** The agent can use `--prove-fix` to show a new regression test catching the actual bug on the old implementation. Application changes without fresh test expectations or other supported proof go to review on recognized projects.
 - **Regression and tampering.** Detect edits to guards, skipped tests, removed fixtures, lost assertions, new suppressions and risky configuration changes. Replay changed tests from the approved version.
 - **Whether tests still work.** Plant known violations and require the expected diagnostic and recovery. Compare discovered test names, challenge specified behavior and optionally generate mistakes on edited Python lines.
-- **Whether the request works.** Run an independent owner test with `--acceptance`. [Journey drivers](docs/journeys.md) compare expected state transitions with observed browser, API, command or native app behavior. Keep fresh traces and screenshots.
+- **Whether the request works.** Run an independent owner test with `--acceptance`. [Journey drivers](docs/journeys.md) compare expected state transitions with observed browser, API, command or native app behavior. Replay the same generated sequence of actions to reproduce a failure. Keep fresh traces and screenshots.
 - **Project health.** Check secrets, dependency boundaries, new baseline debt, comments, unsolicited Markdown, shell scripts and Actions workflows. [Stack presets](references/stacks.md) cover Node/TypeScript, Python, Swift, Go, Rust, JVM projects using Maven or Gradle, Ruby, CMake and Elixir. The agent adapts starter commands to the actual toolchain.
 - **Feedback while coding.** Git hooks, Claude Code, Codex and Cursor can intercept risky shell commands or run checks before a turn ends. The [Codex](https://developers.openai.com/codex/hooks/) and [Cursor](https://cursor.com/docs/agent/hooks) integrations require host support and trust. Select `--harness codex`, `cursor`, `claude`, `agents`, `all` or `none`. Auto mode installs Claude and AGENTS guidance and detects existing Codex and Cursor directories.
 
@@ -113,6 +125,7 @@ The [skill](SKILL.md) drives setup. [The CLI](bin/agent-ready) installs the [por
 ./tests/lint
 uvx --from actionlint-py==1.7.12.25 actionlint
 python3 -m unittest discover -s tests -v
+AGENT_READY_NODE=1 python3 -m unittest discover -s tests -p test_quality.py  # npm, Node and Gitleaks
 ./tests/packages
 STACK=node python3 tests/stack_smoke.py  # also python, go and rust
 docker build -t agent-ready:trial ci

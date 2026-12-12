@@ -19,6 +19,7 @@ for kind in npm uv; do
     test -x "$dir/.githooks/pre-commit"
     test -x "$dir/scripts/agent-hooks/adapter"
     test -x "$dir/scripts/verify-journey"
+    test -x "$dir/scripts/checks/python-health"
     test -f "$dir/.cursor/hooks.json"
     test ! -d "$dir/.github"
 done

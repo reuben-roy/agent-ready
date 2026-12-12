@@ -196,7 +196,7 @@ class RegressionBenchmark(unittest.TestCase):
         self.gate(repo, "Setup checked", "--setup")
         page = (repo.root / ".checks/decision.html").read_text()
         self.assertIn('href="artifacts/checkout/amount.txt"', page)
-        data["checks"][-1]["run"] = 'echo placeholder > "$CHECK_ARTIFACTS_DIR/other.txt"'
+        data["checks"][-1]["run"] = 'python3 cli.py > "$CHECK_ARTIFACTS_DIR/other.txt"'
         repo.write("checks.json", json.dumps(data))
         commit(repo)
         self.assertIn("no fresh evidence", self.gate(repo, "Unverified", "--setup"))
@@ -346,8 +346,8 @@ class PythonInstallation(unittest.TestCase):
         gate = sh(repo.root, str(INIT), "gate", "--setup")
         self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
         self.assertIn("pytest discovered 1", gate.stdout)
-        self.assertIn("10 passed", gate.stdout)
-        self.assertIn("9 canaries", gate.stdout)
+        self.assertIn("12 passed", gate.stdout)
+        self.assertIn("11 canaries", gate.stdout)
         repo.write("orders.py", ORDER.replace("*", "+"))
         repo.write("tests/test_orders.py", (repo.root / "tests/test_orders.py").read_text().replace("== 75", "> 0"))
         commit(repo)

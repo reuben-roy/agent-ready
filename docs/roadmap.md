@@ -3,11 +3,11 @@
 ## Implemented
 
 - Local Git approval, comparison with a trusted base, replay of changed tests, configuration protection, explicit scope, owner decisions and evidence history.
-- Independent owner-supplied acceptance tests, targeted mistakes, automatic probes on edited Python operators, and test discovery comparisons. Pytest, Go and Rust get starter discovery commands.
-- Browser, loopback API, command and Appium journey drivers with observed state traces. Verification and formal modeling templates remain available.
+- Independent owner-supplied acceptance tests, targeted mistakes, automatic probes on edited Python operators, and test discovery comparisons. Vitest, pytest, Go and Rust get starter discovery commands. Bug fixes can be reproduced against the approved implementation with the proposed regression tests.
+- Browser, loopback API, command and Appium journey drivers with observed state traces and repeatable generated action sequences. Verification and formal modeling templates remain available.
 - Claude Code, Codex and Cursor hooks alongside Git hooks, local-only setup and optional GitHub Actions. Organization administrators can render a separate required workflow with pinned tools and an offline container.
 - Local Docker isolation for the gate and individual offline tasks, with a sample image for universal checks. Linux runner only.
-- Project detection and starter checks for Node, Python, Swift, Go, Rust, Maven/Gradle, Ruby, CMake and Elixir. CI exercises selected native test entries, canaries and the report UI for Node, Python, Go and Rust. The Python fixture also exercises a complete installation.
+- Project detection and starter checks for Node, Python, Swift, Go, Rust, Maven/Gradle, Ruby, CMake and Elixir. CI exercises selected native test entries, canaries and the report UI for Node, Python, Go and Rust. The Python and TypeScript fixtures also exercise full installations. The gate checks required tools by stack and reports actual outcomes separately from configuration.
 - Local Python wheel and npm package builds, a Homebrew HEAD formula and a [paired model trial](../benchmarks/README.md).
 
 ## Boundaries and next evaluations

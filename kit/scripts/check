@@ -31,6 +31,7 @@ TIERS = ("commit", "push", "ci")
 LAYERS = {
     "boundary": "Architecture and boundaries",
     "types": "Types",
+    "build": "Production build",
     "lint": "Lint",
     "format": "Format",
     "test": "Tests",
@@ -44,6 +45,7 @@ DEFAULT_SEVERITY = {
     "security": "critical",
     "boundary": "major",
     "types": "major",
+    "build": "major",
     "test": "major",
     "verify": "major",
     "formal": "major",
@@ -667,6 +669,19 @@ def check_enabled(check: Check) -> bool:
     return check.enabled and any(r.enabled for r in check.rules)
 
 
+def is_build(check: Check) -> bool:
+    return any(rule.layer == "build" for rule in check.rules)
+
+
+def phases(checks: list[Check]) -> list[list[Check]]:
+    builds = [c for c in checks if is_build(c)]
+    if not builds:
+        return [checks]
+    remaining = [c for c in checks if c not in builds]
+    journeys = [c for c in remaining if any(rule.layer == "verify" for rule in c.rules)]
+    return [[c for c in remaining if c not in journeys], *([c] for c in builds), journeys]
+
+
 def run_all(
     groups: tuple[list[Check], list[Check], list[Check]],
     root: Path,
@@ -688,14 +703,20 @@ def run_all(
         on_progress(ordered(), True)
     workers = max(1, min(8, os.cpu_count() or 2, len(checks) or 1))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(evaluate_check, check, root, env) for check in checks]
         try:
-            for future in concurrent.futures.as_completed(futures):
-                result = future.result()
-                state[result.check.id] = result
-                print(f"  {mark(result.status)} {result.check.id:<24} {result.seconds:6.1f}s", flush=True)
-                if on_progress:
-                    on_progress(ordered(), True)
+            for group in phases(checks):
+                if any(is_build(r.check) and r.status in {"fail", "timeout"} for r in state.values()):
+                    for check in group:
+                        _prepare_artifacts_dir(checks_dir(root) / "artifacts" / check.id)
+                        state[check.id] = Result(check, "skip", 0.0, "A required build failed.")
+                    continue
+                futures = [pool.submit(evaluate_check, check, root, env) for check in group]
+                for future in concurrent.futures.as_completed(futures):
+                    result = future.result()
+                    state[result.check.id] = result
+                    print(f"  {mark(result.status)} {result.check.id:<24} {result.seconds:6.1f}s", flush=True)
+                    if on_progress:
+                        on_progress(ordered(), True)
         except KeyboardInterrupt:
             for proc in list(LIVE):
                 kill(proc)

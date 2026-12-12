@@ -57,6 +57,36 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(proc.returncode, int(expected != "paid"), proc.stdout + proc.stderr)
         self.assertEqual(json.loads((path / "trace.json").read_text())[0]["observed"], "paid")
 
+    def test_replayable_exploration_records_failed_prefix(self) -> None:
+        script = """import json,sys
+from pathlib import Path
+event = json.load(sys.stdin)["event"]
+counter = Path("counter")
+n = int(counter.read_text()) if counter.exists() else 0
+counter.write_text(str(n+1))
+print(json.dumps({"status": "broken" if n == 4 and Path("fault").exists() else event}))
+"""
+        states = {"open": "open", "paid": "paid"}
+        spec: dict[str, Any] = {"driver": "command", "state": "status", "run": ["python3", "-c", script],
+                "initial": "open", "transitions": {"open": states, "paid": states},
+                "explore": {"actions": {"open": {}, "paid": {}}, "count": 12, "seed": 42}}
+        self.repo.write("model.json", json.dumps(spec))
+        folder = self.repo.root / "run"
+        env = {**ENV, "CHECK_ARTIFACTS_DIR": str(folder)}
+        result = sh(self.repo.root, DRIVER, "model.json", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        events = json.loads((folder / "events.json").read_text())
+        self.assertEqual(len(events["events"]), 12)
+        self.assertEqual(set(events["events"]), set(states))
+        self.repo.write("counter", "0")
+        self.repo.write("fault", "")
+        result = sh(self.repo.root, DRIVER, "model.json", env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Step 5", result.stderr)
+        trace = json.loads((folder / "trace.json").read_text())
+        self.assertEqual([item["event"] for item in trace], events["events"][:5])
+        self.assertEqual(trace[-1]["observed"], "broken")
+
     def test_api_reports_divergence(self) -> None:
         for expected in ("paid", "refunded"):
             self.exercise("api", {"path": "/pay", "method": "POST", "body": {"amount": 75}}, expected)

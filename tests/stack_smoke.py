@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 import unittest
@@ -47,9 +48,13 @@ class StackSmoke(unittest.TestCase):
         repo.write(".gitignore", "node_modules/\n.venv/\n__pycache__/\n.pytest_cache/\ntarget/\n")
         commit(repo)
         result = sh(repo.root, str(INIT), "gate", "--setup")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        if stack != "node":
-            self.assertIn(f"{key} discovered 1", result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unverified", result.stdout)
+        policy = json.loads((repo.root / ".agent-ready.json").read_text())
+        discovery = policy["discovery"][0]
+        listed = sh(repo.root, *discovery["run"])
+        listed.check_returncode()
+        self.assertEqual(len(re.findall(discovery["pattern"], listed.stdout, re.M)), 1, listed.stdout)
         port = free_port()
         with subprocess.Popen([str(repo.root / "scripts/check"), "--ui", "--no-open", "--port", str(port)],
                               cwd=repo.root) as process:

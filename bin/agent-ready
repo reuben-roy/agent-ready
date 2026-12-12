@@ -32,6 +32,13 @@ PINS = {
     "Swatinem/rust-cache": "d1527c8f67ef9af357290475d4af4b0fab8f12e0",
 }
 GITHUB_ACTIONS_APP = 15368
+PREVIOUS = {
+    "scripts/check": "99b7962cd87d11bcf612029fff7d410a1d2375312fd28426361020b18ed135ac",
+    "scripts/gate": "27d7305a0cc9d82fe8644ec1c34286d7a19c3080f25afe056de95758824fecf9",
+    "scripts/checks/boundary": "bc73195844bf0957eb44c0b3ef0413bffde3ec4f5b5844c44e4d06cb83ae1bcd",
+    "scripts/verify-journey": "5129145457ec7666f4eeb066f0a38443be47dc6a405750c47a6dcf88ea7e803e",
+    "scripts/checks/baseline-ratchet": "bb80f2709321a3660b0a9f9b8e7e0ad4b563a39353986e8917a74cc58814e2c8",
+}
 LEGACY = {
     "scripts/gate": "7c3d65c9c3c3a4cabcd748d07c462c8f79d584bfeb50831a6b910e0ecd461b53",
     ".claude/hooks/guard-git": "d54a48e8d36c48653c702138c58863545a266b85089c54ba0f27778e7c9a06e8",
@@ -68,27 +75,14 @@ VALID_PIECES = {
 AGENTS_BLOCK = f"""{BEGIN}
 ## Checks
 
-`scripts/check` is this repo's feedback loop, and `checks.json` is its rule table.
-Use it for feedback. Verify the committed change with the approved Agent Ready gate before handoff.
-Keep existing protections, tests, and approvals intact. Report failures and unrelated changes to the owner.
-Use isolated test accounts and fixtures. Production writes, releases and permission changes need explicit approval.
-
-- `scripts/check commit` runs the fast tier, `scripts/check` the push tier, `scripts/check ci` everything.
-- `scripts/check --fix` applies every autofix and rechecks. A failure prints its fix; apply it and rerun.
-- `scripts/check --list` prints each rule beside its severity and the check that enforces it.
-- `scripts/check --canary` plants a known violation for each check and proves the check goes red.
-- Run `scripts/gate` with a local approved revision or supply `--base <approved-commit>`. Read `.checks/decision.html`.
-- Git hooks run the commit tier on commit and the push tier on push; CI runs the ci tier.
-- The report is `.checks/report.html` (`scripts/check --open` streams live; `scripts/check --ui` toggles rules).
+Run `scripts/check commit` while editing, `scripts/check ci` before handoff, then verify the clean commit
+against the owner's approved base with the external Agent Ready gate. Report failures and missing evidence.
+Use disposable data. Leave approvals, publishing and permissions to the owner.
 
 ## When you fix a bug or take a correction
 
-Do not leave comments or unsolicited `.md` notes explaining workarounds. Climb the determinism pyramid:
-1. Redesign the API, directory boundary, or data model so the mistake is impossible.
-2. Enforce the invariant in strict types.
-3. Encode it as a lint/static check whose error message names the root-cause fix, and prove it with a canary.
-4. Add a test, property test, verification step (updating the feature map/CLI), or formal spec if behavior/state is subtle.
-5. Add prose here only when the rule requires pure judgment and no check can hold it.
+Climb the determinism pyramid. Make the mistake impossible in the API or types first.
+Otherwise add a lint rule or regression test. Show it failing on the old behavior and passing on the fix.
 {END}"""
 
 
@@ -108,6 +102,8 @@ class Entry:
         if self.canary:
             rule["canary"] = dict(zip(("path", "content", "expect"), self.canary))
         entry: dict[str, object] = {"id": self.id, "tier": self.tier, "run": self.run, "rules": [rule]}
+        if self.id == "eslint":
+            entry["fail_on"] = "warning"
         if self.fix:
             entry["fix"] = self.fix
         if self.platform != "any":
@@ -160,7 +156,7 @@ def universal() -> Stack:
                 "baseline-ratchet",
                 "lint",
                 "commit",
-                "Baseline debt files and suppressions never grow.",
+                "Configured baseline counts stay within their approved limits.",
                 "scripts/checks/baseline-ratchet",
                 canary=(
                     ".checks-baselines.canary.json",
@@ -168,7 +164,7 @@ def universal() -> Stack:
                     "exceeded max",
                 ),
             ),
-            Entry("secrets", "security", "commit", "Commits carry no credentials or keys.", "scripts/checks/secrets"),
+            Entry("secrets", "security", "commit", "The secret scanner found no exposed credentials.", "scripts/checks/secrets"),
             Entry(
                 "shellcheck",
                 "lint",
@@ -224,7 +220,7 @@ def node(root: Path) -> Stack | None:
             "tsc",
             "types",
             "commit",
-            "TypeScript compiles under strict settings.",
+            "The configured TypeScript checks pass.",
             f"{x} tsc --noEmit",
             canary=(ts, 'export const canary: number = "not a number";\n', "TS2322"),
         ),
@@ -232,8 +228,8 @@ def node(root: Path) -> Stack | None:
             "eslint",
             "lint",
             "commit",
-            "ESLint passes with type-aware rules and no errors.",
-            f"{x} eslint . -f json",
+            "ESLint reports no errors or warnings.",
+            f"{x} eslint . --max-warnings 0 -f json",
             fix=f"{x} eslint . --fix",
             canary=(ts, "export function canary(): void {\n  debugger;\n}\n", "no-debugger"),
         ),
@@ -242,15 +238,15 @@ def node(root: Path) -> Stack | None:
             "format",
             "commit",
             "Files match Prettier formatting.",
-            f"{x} prettier --check .",
-            fix=f"{x} prettier --write .",
+            f'{x} prettier --check "**/*.{{js,jsx,ts,tsx,mjs,cjs,css}}" --ignore-unknown',
+            fix=f'{x} prettier --write "**/*.{{js,jsx,ts,tsx,mjs,cjs,css}}" --ignore-unknown',
             canary=(ts, "export const canary   =   1\n", "__canary__"),
         ),
         Entry(
             "knip",
             "lint",
             "push",
-            "No unused files, exports or dependencies.",
+            "Knip finds no unused files, exports or dependencies.",
             f"{x} knip",
             canary=(ts, "export const canary = 1;\n", "__canary__"),
         ),
@@ -267,6 +263,9 @@ def node(root: Path) -> Stack | None:
             ),
         ),
     ]
+    scripts = cast("dict[str, str]", json.loads(pkg_path.read_text()).get("scripts", {}))
+    if "build" in scripts:
+        checks.append(Entry("build", "build", "ci", "The production build completes.", f"{pm} run build"))
     version = next(
         (f"node-version-file: {n}" for n in (".nvmrc", ".node-version") if (root / n).is_file()),
         "node-version: lts/*",
@@ -295,7 +294,7 @@ def python(root: Path) -> Stack | None:
             "lint",
             "commit",
             "Ruff lint passes without errors or security findings.",
-            "uv run ruff check --output-format json .",
+            "uv run --quiet ruff check --output-format json .",
             fix="uv run ruff check --fix .",
             canary=("__canary__.py", "import os\n", "F401"),
         ),
@@ -316,6 +315,9 @@ def python(root: Path) -> Stack | None:
             "uv run basedpyright",
             canary=("__canary__.py", 'canary: int = "not a number"\n', "__canary__.py"),
         ),
+        Entry("python-health", "lint", "commit", "No unused private helpers, unreachable statements or empty tests.",
+              "scripts/checks/python-health",
+              canary=("__health_probe__.py", "def _unused_probe():\n    return 42\n", "Unused private definition _unused_probe")),
         Entry(
             "pytest",
             "test",
@@ -753,7 +755,7 @@ def copy_kit(
         if target.is_symlink() or any(parent.is_symlink() for parent in target.parents if root in parent.parents):
             raise ValueError(f"refusing symbolic link at {rel}")
         if (target.exists() and target.read_bytes() != source.read_bytes()
-                and hashlib.sha256(target.read_bytes()).hexdigest() != LEGACY.get(str(rel))):
+                and hashlib.sha256(target.read_bytes()).hexdigest() not in (LEGACY.get(str(rel)), PREVIOUS.get(str(rel)))):
             raise ValueError(f"existing custom file at {rel}. Preserve and integrate it before installing")
         files.append((source, rel))
     for source, rel in files:
@@ -902,8 +904,12 @@ def copy_init_configs(root: Path, stacks: list[Stack]) -> None:
         preset = STACK_TO_PRESET.get(stack.name)
         if not preset:
             continue
-        for status, rel in copy_tree_pieces(PRESETS / preset, root):
-            print(f"  {status} {rel}")
+        for src in sorted(p for p in (PRESETS / preset).rglob("*") if p.is_file()):
+            rel = src.relative_to(PRESETS / preset)
+            if preset == "ts" and rel.name == "eslint.config.js" and any(root.glob("eslint.config.*")):
+                print("  kept existing ESLint configuration")
+                continue
+            print(f"  {copy_editable_file(src, root / rel, rel)} {rel}")
         if preset == "python" and (root / "pyproject.toml").is_file() and (root / "pyproject.checks.toml").is_file():
             print("  note: merge [tool.ruff] and [tool.basedpyright] from pyproject.checks.toml into pyproject.toml")
 
@@ -959,7 +965,17 @@ def detect_stacks(root: Path, forced: tuple[str, ...]) -> list[Stack] | None:
             return None
         if found:
             stacks.append(found)
+    if any(stack.name in ("node", "python") for stack in stacks):
+        stacks[0].checks.append(boundary_entry(python_only=not (root / "package.json").is_file()))
     return stacks
+
+
+def boundary_entry(*, python_only: bool = False) -> Entry:
+    probe = ("src/agent_ready_boundary_probe.py", "import pytest\n") if python_only else (
+        "src/agent_ready_boundary_probe.js", 'import "vitest";\n')
+    return Entry("boundary", "boundary", "commit", "Application code stays independent of tests and server internals.",
+                 "scripts/checks/boundary",
+                 canary=(probe[0], probe[1], "forbidden import"))
 
 
 def github_remote(root: Path) -> bool:
@@ -996,6 +1012,8 @@ def discovery_rules(checks: list[Entry]) -> list[dict[str, object]]:
         "go-test": (["go", "test", "-list", "^Test", "./..."], r"^(Test\w+)$"),
         "cargo-test": (["cargo", "test", "--workspace", "--", "--list"], r"^(.+): test$"),
     }
+    if any(c.id == "test" and c.canary and "vitest" in c.canary[1] for c in checks):
+        commands["test"] = (["node_modules/.bin/vitest", "list"], r"^(.+ > .+)$")
     return [{"check": c.id, "run": commands[c.id][0], "pattern": commands[c.id][1]} for c in checks if c.id in commands]
 
 
@@ -1008,17 +1026,23 @@ def init(root: Path, opts: InitOptions) -> int:
         return 2
     print("stacks: " + (", ".join(s.name for s in stacks[1:]) or "none detected"))
     for rel in ("AGENTS.md", "CLAUDE.md", ".claude/settings.json", ".github/workflows", ".github/dependabot.yml",
-                ".agent-ready.json", "checks.json"):
+                ".agent-ready.json", ".checks-boundaries.json", "checks.json"):
         path = root / rel
         if path.is_symlink() or any(parent.is_symlink() for parent in path.parents if root in parent.parents):
             raise ValueError(f"Review symbolic link at {rel} before installing")
     include_hooks = install_files(root, opts)
     github = not opts.no_ci and (opts.github or github_remote(root))
     suggested = [c for s in stacks for c in s.checks if github or c.id != "actionlint" or (root / ".github/workflows").is_dir()]
+    if any(c.id == "boundary" for c in suggested):
+        boundary = Path(".checks-boundaries.json")
+        copy_editable_file(PRESETS / "universal" / boundary, root / boundary, boundary)
+    exceptions = {"secrets": "The scanner checks staged changes and commit history, not untracked probes."}
+    if any(c.id == "build" for c in suggested):
+        exceptions["build"] = "Builds must succeed. Supply a project-specific build challenge when available."
     policy: dict[str, object] = {
         "auto_mutations": [], "discovery": [] if (root / "checks.json").exists() else discovery_rules(suggested),
         "protect": [], "review": [], "tests": [], "coverage": {}, "mutations": [], "journeys": [],
-        "exceptions": {"secrets": "The scanner checks staged changes and commit history, not untracked probes."},
+        "exceptions": exceptions,
     }
     write_text_file(root / ".agent-ready.json", json.dumps(policy, indent=2) + "\n")
     registry = root / "checks.json"
@@ -1040,6 +1064,7 @@ def init(root: Path, opts: InitOptions) -> int:
         subprocess.run(["git", "config", "core.hooksPath", ".githooks"], cwd=root, check=True)
         print("  set core.hooksPath to .githooks")
     emit_notes(root, stacks, include_hooks)
+    print("Installed. Checks have not run yet. Run agent-ready doctor, configure the project, then verify with gate --setup.")
     return 0
 
 
@@ -1066,7 +1091,7 @@ def _add_universal_or_boundary(root: Path, piece: str, force: bool) -> None:
         b_src = PRESETS / "universal" / b_rel
         if b_src.is_file():
             print(f"  {copy_editable_file(b_src, root / b_rel, b_rel, force)} {b_rel}")
-        entry = Entry("boundary", "boundary", "commit", "Module and import boundaries hold.", "scripts/checks/boundary")
+        entry = boundary_entry()
         register_check_entry(root, entry)
         return
     universal_map = {entry.id: entry for entry in universal().checks}
