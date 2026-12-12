@@ -87,3 +87,47 @@ On pull requests the generated workflow tests the checked-out merge commit, load
 Preview `agent-ready github-rules OWNER/REPO` without credentials. Applying it requires GitHub CLI access and explicit owner authority. After the configured default-branch revision has successful GitHub Actions runs, `agent-ready github-rules OWNER/REPO --apply` creates a separate active default-branch ruleset and reads it back. It requires PRs, resolved conversations, current checks from GitHub Actions, and protection against force pushes and deletion. It preserves existing rulesets and refuses to replace a same-name ruleset. It adds no independent human review requirement by itself. Keep required reviewers or a separately administered workflow for edits to the workflow and gate. A required job name alone cannot authenticate its implementation.
 
 For deliberate policy changes, separate them from feature work. Review the old and proposed protections, run the new setup on a clean revision, prove retained coverage and authorize the exact new baseline separately. Local owners can use the approval command. The generated pipeline reads the repository variable `AGENT_READY_REVIEWED_SHA` for explicit review of a specific revision. After independent review, an administrator can set this to the full tested **merge commit** ID shown in the decision and rerun the job. Clear it afterward. A newer revision requires fresh review. The equivalent trusted CI argument is `--reviewed-sha`. It acknowledges review flags and approved policy edits for that revision. Test failures, missing evidence, skipped tests and broken canaries still fail. The argument itself conveys no authentication. Only accept decisions from an evaluator whose inputs you control. Never let the implementing agent set this value. Use the reported ruleset ID to inspect or retire only that ruleset through repository settings if necessary.
+
+## Test a new requirement independently
+
+A request string labels the report. It does not check behavior. Supply a Python file from outside the candidate repository to test a new requirement. Keep the file and its invocation under owner control. For example, if orders of 75 or more qualify for free shipping, save the following as `~/owner-tests/shipping.py` and adapt it to the application.
+
+```python
+import subprocess
+import sys
+
+for total, expected in [(74, 5), (75, 0), (76, 0)]:
+    result = subprocess.check_output(
+        [sys.executable, "-B", "-c", f"from orders import shipping; print(shipping({total}))"],
+        text=True,
+    )
+    if result.strip() != str(expected):
+        raise SystemExit(f"Shipping on {total} should be {expected}, got {result.strip()}")
+```
+
+Run `agent-ready gate --acceptance "$HOME/owner-tests/shipping.py"`. The script runs with isolated Python imports in a disposable clone of the proposed commit. Its working directory is the project root. It has five minutes and must exit zero. The subprocess in this example intentionally imports the project. Use the [Docker option](isolation.md) to limit host access. Local checks execute project code with your account's permissions.
+
+## Test discovery and automatic mutations
+
+New pytest, Go and Rust registries include discovery commands. Existing policy files stay untouched during upgrades. Add the following fields to the policy as appropriate.
+
+```json
+{
+  "discovery": [
+    {
+      "check": "pytest",
+      "run": ["uv", "run", "pytest", "--collect-only", "--verbosity=-1", "--color=no"],
+      "pattern": "^(.+::.+)$"
+    }
+  ],
+  "auto_mutations": [
+    {"check": "pytest", "paths": ["orders/*.py"], "limit": 3, "expect": "AssertionError"}
+  ]
+}
+```
+
+Discovery runs the argument array without a shell on the candidate and approved trees. Use one capture group for a stable test ID on stdout. The gate compares IDs including duplicate counts. Lost names require review even if total counts are equal. Missing tools, failed commands and empty discovery make verification incomplete. Some tools report unqualified names. Use a wrapper emitting fully qualified IDs for packages with repeated names. During initial setup only the current inventory exists.
+
+Automatic mutations are optional. They change selected arithmetic or comparison operators on edited Python source lines, up to the configured limit of 1 to 20 per file. They skip tests and symbolic links. Each change runs separately and must trigger the specified diagnostic. The report notes when there is no supported operator. A surviving change can be equivalent to the original. Inspect the behavior and use a narrower path or a targeted mutation if necessary. Automatic probes supplement the standing canary or targeted mutation required at setup.
+
+See [journey drivers](journeys.md) for observed state comparisons and [independent workflows](isolation.md) for the organization-managed option.

@@ -27,22 +27,25 @@ MANIFESTS = {
 GUARDS = (
     POLICY, "checks.json", "scripts/check", "scripts/gate", "scripts/checks/*", "scripts/verify*",
     ".github/workflows/*", ".github/CODEOWNERS", "CODEOWNERS", ".githooks/*", ".claude/hooks/*",
+    ".codex/hooks.json", ".cursor/hooks.json", "scripts/agent-hooks/*",
     ".claude/settings.json", ".cursor/rules/*", ".checks-*", "formal/*", "docs/feature-map.md",
     ".gitattributes", ".gitignore", ".gitleaks*", "tsconfig*.json", "eslint.config.*", ".eslintrc*",
     ".eslintignore", ".prettierignore", "ruff.toml", ".ruff.toml", "pyrightconfig.json", ".swiftlint*",
     "pytest.ini", "conftest.py", "vitest.config.*", "jest.config.*", ".golangci.*", "clippy.toml",
+    ".formatter.exs", ".rubocop.yml", ".clang-tidy", "agent-ready*.xml", "agent-ready*.kts",
     ".coveragerc", "knip.json", ".pre-commit-config.yaml", "AGENTS.md", "CLAUDE.md",
 )
 REVIEW = ("*.lock", "*-lock.json", "pnpm-lock.yaml", "go.sum", "migrations/*", "*/migrations/*", "infra/*", "*.tf")
 TEST_PATH = re.compile(
     r"(^|/)(tests?|__tests__|specs?|e2e|__snapshots__)/|(^|/)test_[^/]+\.py$|"
-    r"(?:[._](?:test|spec)\.[^/]+|Tests?\.swift|Test\.java|\.snap)$", re.IGNORECASE,
+    r"(?:[._](?:test|spec)\.[^/]+|Tests?\.swift|Test\.(?:java|kt)|_test\.exs|\.snap)$", re.IGNORECASE,
 )
 SKIP = re.compile(r"\b(?:pytest\.mark\.(?:skip|xfail)|pytest\.skip|unittest\.skip|(?:test|it|describe)\.(?:skip|only)|"
                   r"x(?:it|describe)|XCTSkip|t\.Skip|#\[ignore\])")
 SUPPRESS = re.compile(r"(?:#|//|/\*)\s*(?:noqa\b|type:\s*ignore|(?:based)?pyright:\s*ignore|eslint-disable|"
                       r"@ts-(?:ignore|nocheck|expect-error)|nolint|swiftlint:disable|pragma: no cover)", re.I)
-CODE = {".py", ".js", ".jsx", ".ts", ".tsx", ".swift", ".go", ".rs", ".kt", ".java", ".rb"}
+CODE = {".py", ".js", ".jsx", ".ts", ".tsx", ".swift", ".go", ".rs", ".kt", ".java", ".rb",
+        ".ex", ".exs", ".c", ".cpp", ".h", ".hpp"}
 ASSERT = re.compile(r"\b(?:assert\w*|expect|XCTAssert\w*|require|t\.(?:Error|Fatal)f?)\b")
 Json = dict[str, object]
 
@@ -205,7 +208,8 @@ def validate_journeys(policy: Json, checks: dict[str, Json]) -> list[Json]:
 
 def inventory(result: Decision) -> Plan:
     policy = load(POLICY)
-    unknown = set(policy) - {"protect", "review", "tests", "coverage", "exceptions", "mutations", "journeys"}
+    known = {"auto_mutations", "discovery", "protect", "review", "tests", "coverage", "exceptions", "mutations", "journeys"}
+    unknown = set(policy) - known
     if unknown:
         raise ValueError(f"Unknown policy fields {sorted(unknown)}")
     for key in ("protect", "review", "tests"):
@@ -236,7 +240,17 @@ def inventory(result: Decision) -> Plan:
         nested = "/" in path and Path(path).name in MANIFESTS and not set(Path(path).parts) & ignored
         if nested and coverage.get(path) not in tests:
             result.missing.append(f"No test mapped to {path}. Set coverage in {POLICY} to a test or verify check ID.")
-    return Plan(policy, checks, mutations, tests, validate_journeys(policy, checks))
+    validate_discovery(policy, tests)
+    plan = Plan(policy, checks, mutations, tests, validate_journeys(policy, checks))
+    schedule(result, plan)
+    return plan
+
+
+def validate_discovery(policy: Json, tests: list[str]) -> None:
+    for rule in objects(policy.get("discovery", [])):
+        if (set(rule) != {"check", "run", "pattern"} or not strings(rule["run"]) or rule["check"] not in tests
+                or not isinstance(rule["pattern"], str) or re.compile(rule["pattern"]).groups != 1):
+            raise ValueError("Discovery needs a test check, command array and pattern with one capture group")
 
 
 def assertions(source: str, path: str) -> Counter[str]:
@@ -270,6 +284,7 @@ def inspect_source(result: Decision, path: str, prior: str, current: str, test: 
         if assertions(prior, path) - assertions(current, path):
             result.review.append(f"An existing expectation changed in {path}. Confirm the intended behavior.")
     if path.endswith(".py"):
+        compile(current, path, "exec")
         old, new = python_risks(prior), python_risks(current)
         if test and any(key.startswith("test:") for key in old - new):
             result.review.append(f"Fewer discoverable tests or a renamed test in {path}. Check test discovery.")
@@ -342,6 +357,95 @@ def replay_tests(result: Decision, tests: list[str], paths: list[str]) -> None:
             result.passed.append(f"Replayed {len(paths)} changed test or fixture {noun} from the approved version.")
 
 
+OPERATORS: dict[type[ast.AST], str] = {ast.Add: "-", ast.Sub: "+", ast.Mult: "+", ast.Gt: ">=", ast.GtE: ">",
+             ast.Lt: "<=", ast.LtE: "<", ast.Eq: "!=", ast.NotEq: "=="}
+
+
+def edited_lines(base: str, path: str) -> set[int]:
+    patch = git("--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "-U0", base, "HEAD", "--", path)
+    lines: set[int] = set()
+    for start, length in re.findall(r"^@@ -[0-9,]+ \+(\d+)(?:,(\d+))? @@", patch, re.M):
+        lines.update(range(int(start), int(start) + int(length or "1")))
+    return lines
+
+
+def automatic_changes(path: str, lines: set[int], rule: Json) -> list[Json]:
+    source = Path(path).read_text()
+    tree = ast.parse(source)
+    rows = source.splitlines(keepends=True)
+    changes: list[Json] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp):
+            left, right, operator = node.left, node.right, node.op
+        elif isinstance(node, ast.Compare) and len(node.ops) == 1:
+            left, right, operator = node.left, node.comparators[0], node.ops[0]
+        else:
+            continue
+        replacement = OPERATORS.get(type(operator))
+        line, start = left.end_lineno, left.end_col_offset
+        if not replacement or line != right.lineno or start is None or line not in lines:
+            continue
+        raw = rows[line - 1].encode()
+        span = raw[start:right.col_offset]
+        match = re.fullmatch(rb"[\s)]*([+*<>=!-]=?)[\s(]*", span)
+        if match is None:
+            continue
+        offset = start + match.start(1)
+        old = match[1].decode()
+        modified = raw[:offset] + replacement.encode() + raw[start + match.end(1):]
+        after = "".join([*rows[:line - 1], modified.decode(), *rows[line:]])
+        compile(after, path, "exec", ast.PyCF_ONLY_AST)
+        changes.append({"name": f"{path}:{line}:{offset + 1} ({old} → {replacement})", "path": path,
+                        "before": source, "after": after, "check": rule["check"], "expect": rule["expect"]})
+        if len(changes) == rule["limit"]:
+            break
+    return changes
+
+
+def schedule(result: Decision, plan: Plan) -> None:
+    for rule in objects(plan.policy.get("auto_mutations", [])):
+        patterns = strings(rule.get("paths"))
+        limit, expect = rule.get("limit"), rule.get("expect")
+        if (set(rule) != {"paths", "limit", "check", "expect"} or type(limit) is not int or not 1 <= limit <= 20
+                or not patterns or rule["check"] not in plan.tests or not isinstance(expect, str) or not expect.strip()):
+            raise ValueError("Automatic mutations need paths, a test check, limit (1-20 per file) and expected failure")
+        for path in result.files:
+            if not path.endswith(".py") or not matches(path, patterns) or not Path(path).is_file():
+                continue
+            if TEST_PATH.search(path) or matches(path, strings(plan.policy.get("tests", []))) or Path(path).is_symlink():
+                continue
+            changes = automatic_changes(path, edited_lines(result.base, path), rule)
+            if not changes:
+                result.notes.append(f"No supported operator on edited lines in {path}. Add a targeted mutation if needed.")
+            plan.mutations.extend(changes)
+
+
+def identities(root: Path, rule: Json) -> Counter[str]:
+    proc = subprocess.run(strings(rule["run"]), cwd=root, check=True, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "CI": "1"})
+    pattern = re.compile(str(rule["pattern"]), re.M)
+    tests = Counter(match[1].strip() for match in pattern.finditer(proc.stdout) if match[1] and match[1].strip())
+    if not tests:
+        raise ValueError(f"No tests discovered for {rule['check']}. Check the command and pattern.")
+    return tests
+
+
+def discovery(result: Decision, plan: Plan, active: list[str]) -> None:
+    for rule in objects(plan.policy.get("discovery", [])):
+        key = str(rule["check"])
+        if key not in active:
+            continue
+        current = identities(Path.cwd(), rule)
+        if result.base:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "approved"
+                disposable(root, result.base)
+                lost = identities(root, rule) - current
+                if lost:
+                    result.review.append(f"{key} no longer discovers {sum(lost.values())} tests — {', '.join(sorted(lost)[:5])}")
+        result.passed.append(f"{key} discovered {sum(current.values())} tests.")
+
+
 def challenge(result: Decision, change: Json) -> None:
     key = str(change["check"])
     label = str(change["name"])
@@ -388,6 +492,20 @@ def verify_evidence(result: Decision, plan: Plan, active: list[str]) -> None:
         result.passed.extend(str(rule["rule"]) for rule in objects(check["rules"]))
 
 
+def acceptance(result: Decision, script: Path) -> None:
+    script = script.resolve(strict=True)
+    if not script.is_file() or script.is_relative_to(Path.cwd()) or not ast.parse(script.read_text()).body:
+        raise ValueError("Supply the owner's acceptance test from outside the proposed project")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "acceptance"
+        disposable(root, result.head)
+        check = subprocess.run([sys.executable, "-I", str(script)], cwd=root, check=False, timeout=300)
+        if check.returncode:
+            result.blocked.append("The owner's independent acceptance test failed.")
+        else:
+            result.passed.append(f"Owner acceptance test passed — {script.name}.")
+
+
 def verify(result: Decision, plan: Plan, replay: list[str], args: argparse.Namespace) -> None:
     here = "macos" if sys.platform == "darwin" else "linux"
     active = [key for key, c in plan.checks.items() if c.get("platform", "any") in (here, "any")
@@ -410,6 +528,9 @@ def verify(result: Decision, plan: Plan, replay: list[str], args: argparse.Names
     if report["running"] or {str(r["id"]) for r in rows if r["status"] == "pass"} != set(active):
         result.missing.append("The final report does not account for every required check.")
         return
+    discovery(result, plan, active)
+    if args.acceptance:
+        acceptance(result, Path(args.acceptance))
     probes(result, plan, replay, active, flags)
     if not result.blocked:
         verify_evidence(result, plan, active)
@@ -470,12 +591,12 @@ def evaluate(result: Decision, args: argparse.Namespace) -> None:
     replay = [] if args.setup else compare(result, plan, strings(args.scope))
     if result.blocked or result.missing:
         return
+    verify(result, plan, replay, args)
     if result.reviewed and result.review:
         result.notes.extend(f"Owner reviewed {result.head[:12]} — {item}" for item in result.review)
         result.review.clear()
     if not args.scope and not args.setup:
         result.notes.append("No owner-supplied file scope. Review the list of changed files.")
-    verify(result, plan, replay, args)
     if result.head != revision("HEAD") or git("status", "--porcelain", "--untracked-files=normal"):
         result.missing.append("The checkout changed during verification. Restore a clean checkout and retry.")
 
@@ -491,12 +612,13 @@ def main() -> int:
     lane.add_argument("--split-macos", action="store_true", help="Linux part of a split pipeline")
     parser.add_argument("--scope", action="append", default=[], help="owner-approved file glob, repeat for each allowed area")
     parser.add_argument("--reviewed-sha", default="", help="trusted owner acknowledgment for this exact SHA")
+    parser.add_argument("--acceptance", help="owner-supplied Python test outside the checkout, run in a disposable clone")
     parser.add_argument("--request", default="", help="plain-language owner request for the report")
     args = parser.parse_args()
     decision = Decision(request=args.request, setup=args.setup)
     try:
         evaluate(decision, args)
-    except (OSError, ValueError, KeyError, IndexError, SyntaxError, TypeError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, KeyError, IndexError, SyntaxError, TypeError, re.error, subprocess.SubprocessError) as exc:
         decision.missing.append(f"Could not verify this project — {exc}")
     if args.audit:
         for message in decision.missing:

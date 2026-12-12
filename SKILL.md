@@ -19,6 +19,8 @@ The goal is to preserve what the owner expects their software to do. Work autono
 
 Run `agent-ready init --with-configs`. With a GitHub origin this also generates an Actions pipeline. With local Git or another host it stays local. Honor a local-only request with `--no-ci`. Use `--offline` for bundled action pins, `--no-hooks` with a custom hook manager and `--harness` for a specific integration. No remote or GitHub login is needed for local verification.
 
+Use the appropriate harness for the current agent, including `--harness codex` or `--harness cursor` on first installation. Review any generated native hook commands with the owner before enabling trust. Never claim that a host has loaded hooks based only on files being present.
+
 Read every note. Preserve custom files. When a hook manager already exists, integrate `scripts/check commit --staged` and the pre-push behavior without replacing the manager. Keep CI, build and release jobs in place until equivalent execution has been demonstrated. Retain original policy documentation and owner instructions.
 
 ## 3. Make protections real
@@ -33,6 +35,8 @@ Read every note. Preserve custom files. When a hook manager already exists, inte
 
 Read [verification guidance](references/verification.md). For each important outcome, include a happy path and a damaging failure or boundary condition. Link owner corrections to a durable test. For a UI, CLI, API or worker, drive the actual application with isolated state. Re-read saved changes after restart where appropriate. Run existing click-through suites on their supported platform. Capture fresh, non-sensitive evidence under `CHECK_ARTIFACTS_DIR` and register named journeys.
 
+Use the [journey drivers](docs/journeys.md) to compare observed states to the expected transitions. Protect the driver inputs. Verify rejection paths as well as successful ones. Confirm native test discovery returns actual names and configure `discovery` for other suites. On Python projects, use bounded `auto_mutations` on high-impact source files where appropriate.
+
 Use `agent-ready add template:verify` if needed. Configure its driver and replace examples. For costly state machines, concurrency or retries use `agent-ready add template:formal` when appropriate. Replace the sample, provision the verifier and test real transitions against the model. A diagram alone cannot establish behavior.
 
 Add a targeted `mutations` entry for high-impact logic. The gate runs each deliberate error in a disposable checkout. Only document a genuine canary exception with a specific reason. Surface each exception to the owner. Keep inference-based requirements visible for review.
@@ -40,7 +44,7 @@ Add a targeted `mutations` entry for high-impact logic. The gate runs each delib
 ## 5. Prove the installation
 
 1. Run `scripts/check --list`, `agent-ready doctor`, `scripts/check ci` and `scripts/check --canary`. Resolve tool or discovery failures. A skipped platform needs a separate run.
-2. Test the actual pre-commit hook with a temporary staged violation. Confirm rejection for the right reason, then clean up only the probe. When Claude hooks are installed, confirm a synthetic `git commit --no-verify` payload is blocked.
+2. Test the actual pre-commit hook with a temporary staged violation. Confirm rejection for the right reason, then clean up only the probe. For each installed shell guard, confirm a synthetic `git commit --no-verify` payload is blocked.
 3. Commit only the intended setup on a dedicated branch. Run `agent-ready gate --setup` from a clean checkout. This checks the installation. It does not authorize a baseline. For an existing approved installation run the ordinary gate against the approved revision too. Explain any proposed protection changes separately.
 4. Show the owner the exact setup SHA and `.checks/decision.html`. Explain in plain language which behaviors were tested, which checks failed or were omitted, and what requires judgment. Leave the initial approval to the owner, who can run `agent-ready approve <full-reviewed-SHA>`. A project without a remote can stop here.
 
@@ -48,8 +52,12 @@ Add a targeted `mutations` entry for high-impact logic. The gate runs each delib
 
 For authorized GitHub publishing, push the setup branch and open a PR. Inspect all required platform jobs on the actual candidate. Confirm the generated workflow runs the approved gate and uploads the decision. Retain existing protections and require independent review for workflow changes. Do not run untrusted contributions on privileged personal runners.
 
+For stronger separation, show the owner the [independent workflow and sandbox](docs/isolation.md). A rendered template is not deployed enforcement.
+
 Preview `agent-ready github-rules OWNER/REPO`. Only with explicit owner authorization, after setup is on the default branch and its Actions jobs passed, use `--apply` from that reviewed revision. If unavailable, report that GitHub enforcement remains unverified. Never use a replacement branch-protection PUT. Keep local verification available.
 
 ## 7. Subsequent changes
+
+Turn new requirements into concrete examples with boundary cases. Run any owner-supplied external acceptance test with `--acceptance`. Keep it outside the repository and never alter it to get a pass. If no independent example is available, disclose which requirements have only agent-written tests.
 
 Run `agent-ready gate --request "the owner's request"` after committing. Use a trusted `--base` when no local approval exists. Supply repeatable `--scope` globs when the owner has specified the allowed areas. Compare the changed files to the request, review evidence, and report the decision for that exact commit. Explain any surprises or permissions needed. Never substitute a setup run, a partial check or a new self-selected baseline for a failed gate.

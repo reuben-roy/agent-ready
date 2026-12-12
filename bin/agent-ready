@@ -33,6 +33,7 @@ PINS = {
 }
 GITHUB_ACTIONS_APP = 15368
 LEGACY = {
+    "scripts/gate": "7c3d65c9c3c3a4cabcd748d07c462c8f79d584bfeb50831a6b910e0ecd461b53",
     ".claude/hooks/guard-git": "d54a48e8d36c48653c702138c58863545a266b85089c54ba0f27778e7c9a06e8",
     "scripts/check": "e769b2328f5ae84e4521d46b367bf5b91c7a4759cb181a61dc4d43536c1705eb",
     "scripts/checks/baseline-ratchet": "14fb76d361e96b7cffa966e458fd63f6acb70cc0632334afeb254ceab8f134fa",
@@ -40,9 +41,11 @@ LEGACY = {
     ".cursor/rules/agent-ready.mdc": "3f342f76ee05d200ddc8057d3165835974620c66f5424a5d36c2d43723f05d72",
 }
 NON_EXEC_SUFFIXES = {".mdc", ".md", ".json", ".toml", ".yml", ".yaml"}
-HARNESS_CHOICES = ("auto", "all", "claude", "cursor", "agents", "none")
-PRESET_NAMES = ("ts", "python", "go", "rust", "swift", "universal")
-STACK_TO_PRESET = {"node": "ts", "python": "python", "go": "go", "rust": "rust", "swift": "swift"}
+HARNESS_CHOICES = ("auto", "all", "claude", "cursor", "codex", "agents", "none")
+EXTRA = ("jvm", "ruby", "cmake", "elixir")
+PRESET_NAMES = (*EXTRA, "ts", "python", "go", "rust", "swift", "universal")
+STACK_TO_PRESET = {**{name: name for name in EXTRA},
+                   "node": "ts", "python": "python", "go": "go", "rust": "rust", "swift": "swift"}
 TEMPLATE_NAMES = ("verify", "formal")
 UNIVERSAL_CHECK_IDS = (
     "no-new-comments",
@@ -52,7 +55,7 @@ UNIVERSAL_CHECK_IDS = (
     "shellcheck",
     "actionlint",
 )
-HARNESS_PIECES = ("harness:claude", "harness:cursor", "harness:agents")
+HARNESS_PIECES = ("harness:codex", "harness:claude", "harness:cursor", "harness:agents")
 OTHER_PIECES = ("runner", "boundary", "hooks:git", "ci:github")
 VALID_PIECES = {
     *OTHER_PIECES,
@@ -479,7 +482,66 @@ def rust(root: Path) -> Stack | None:
     return Stack("rust", checks, steps, ["cargo"], notes=notes)
 
 
-DETECTORS = {"node": node, "python": python, "swift": swift, "go": go, "rust": rust}
+def jvm(root: Path) -> Stack | None:
+    maven = (root / "pom.xml").is_file()
+    kotlin = (root / "build.gradle.kts").is_file() or (root / "src/test/kotlin").is_dir()
+    if not maven and not any((root / name).is_file() for name in ("build.gradle", "build.gradle.kts")):
+        return None
+    if maven:
+        build = "./mvnw" if (root / "mvnw").is_file() else "mvn"
+        command = f"{build} -B -DfailIfNoTests=true verify"
+    else:
+        build = "./gradlew" if (root / "gradlew").is_file() else "gradle"
+        command = f"{build} --no-daemon check --warning-mode=fail"
+    java = ("src/test/java/AgentReadyTest.java",
+            'import org.junit.jupiter.api.Test;\nclass AgentReadyTest { @Test void probe() { throw new AssertionError(); } }\n')
+    kt = ("src/test/kotlin/AgentReadyTest.kt",
+          'import org.junit.jupiter.api.Test\nclass AgentReadyTest { @Test fun probe() { throw AssertionError() } }\n')
+    path, code = kt if kotlin else java
+    check = Entry("jvm-test", "test", "push", "JVM verification and tests pass.", command,
+                  canary=(path, code, "AgentReadyTest"))
+    return Stack("jvm", [check], dependabot=["maven" if maven else "gradle"],
+                 notes=["JVM starter assumes JUnit 5. Match the source set and configure the project's JDK in CI."])
+
+
+def ruby(root: Path) -> Stack | None:
+    if not (root / "Gemfile").is_file():
+        return None
+    return Stack("ruby", [
+        Entry("rubocop", "lint", "commit", "Ruby style and lint checks pass.", "bundle exec rubocop",
+              canary=("agent_ready_canary.rb", "x=1\n", "agent_ready_canary.rb")),
+        Entry("rspec", "test", "push", "RSpec examples pass.", "bundle exec rspec --fail-if-no-examples",
+              canary=("spec/agent_ready_spec.rb", "RSpec.describe 'probe' do\n  it { raise 'probe caught' }\nend\n",
+                      "probe caught")),
+    ], ["      - run: bundle install\n"], ["bundler"])
+
+
+def cmake(root: Path) -> Stack | None:
+    if not (root / "CMakeLists.txt").is_file():
+        return None
+    command = ('set -e; dir=$(mktemp -d); trap \'rm -rf "$dir"\' EXIT; '
+               'cmake -S . -B "$dir" -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DBUILD_TESTING=ON '
+               '&& cmake --build "$dir" && ctest --test-dir "$dir" --output-on-failure --no-tests=error')
+    return Stack("cmake", [Entry("ctest", "test", "push", "CMake builds without warnings and CTest passes.", command)],
+                 notes=["Give ctest a targeted mutation for a real compiled behavior in .agent-ready.json."])
+
+
+def elixir(root: Path) -> Stack | None:
+    if not (root / "mix.exs").is_file():
+        return None
+    return Stack("elixir", [
+        Entry("mix-format", "format", "commit", "Elixir files are formatted.", "mix format --check-formatted",
+              canary=("lib/agent_ready_canary.ex", "x=1\n", "agent_ready_canary.ex")),
+        Entry("mix-test", "test", "push", "ExUnit tests and compilation pass.", "mix test --warnings-as-errors",
+              canary=("test/agent_ready_test.exs",
+                      'defmodule AgentReadyTest do\n  use ExUnit.Case\n  test "probe", do: flunk()\nend\n',
+                      "AgentReadyTest")),
+    ], ["      - run: mix deps.get\n"], ["mix"],
+       notes=["Configure the project's Erlang and Elixir versions before mix deps.get."])
+
+
+DETECTORS = {"node": node, "python": python, "swift": swift, "go": go, "rust": rust,
+             "jvm": jvm, "ruby": ruby, "cmake": cmake, "elixir": elixir}
 MANIFESTS = (
     "package.json",
     "pyproject.toml",
@@ -494,12 +556,11 @@ MANIFESTS = (
     "mix.exs",
 )
 OTHER_MANIFEST_HINTS = {
-    "pom.xml": "Maven project detected: add formatting, static analysis (SpotBugs/ErrorProne), and `mvn test` to checks.json",
-    "build.gradle": "Gradle project detected: add Spotless/Checkstyle/ErrorProne and `./gradlew test` to checks.json",
-    "build.gradle.kts": "Gradle Kotlin project detected: add ktlint/detekt and `./gradlew test` to checks.json",
-    "Gemfile": "Ruby project detected: add `bundle exec rubocop` and `bundle exec rspec` (or minitest) to checks.json",
-    "CMakeLists.txt": "CMake C/C++ project detected: add clang-format, clang-tidy, and ctest checks to checks.json",
-    "mix.exs": "Elixir project detected: add `mix format --check-formatted`, `mix credo --strict`, and `mix test` to checks.json",
+    "pom.xml": "Maven project detected. Merge the compiler plugin fragment into the Maven build.",
+    "build.gradle": "Gradle project detected. Configure the compiler and JUnit in the project build.",
+    "build.gradle.kts": "Gradle Kotlin project detected. Apply agent-ready.gradle.kts and enable Kotlin warnings as errors.",
+    "Gemfile": "Ruby starter requires Bundler, RuboCop and RSpec.",
+    "CMakeLists.txt": "Use CMake 3.24+ and configure clang-tidy for the project's compiler.",
 }
 PRUNE = {"node_modules", "vendor", "third_party", ".build", ".venv", "dist", "build", ".git", "target"}
 
@@ -787,6 +848,40 @@ def ensure_claude_md(root: Path) -> None:
         print("  note: CLAUDE.md does not import AGENTS.md; add `@AGENTS.md` so Claude Code loads the checks block")
 
 
+def native_hooks(root: Path, harness: str) -> None:
+    settings = root / f".{harness}/hooks.json"
+    directory = root / "scripts/agent-hooks"
+    for path in (directory, settings):
+        if path.is_symlink() or any(parent.is_symlink() for parent in path.parents if root in parent.parents):
+            raise ValueError(f"Review symbolic link at {path}")
+    for name in ("guard-git", "turn", "adapter"):
+        target = directory / name
+        src = ROOT / "bin/adapter" if name == "adapter" else KIT / ".claude/hooks" / name
+        if target.is_symlink() or (target.exists() and target.read_bytes() != src.read_bytes()):
+            raise ValueError(f"Review customized hook at {target} before installing")
+        copy_with_mode(src, target, target.relative_to(root))
+    data: HookEntry = json.loads(settings.read_text()) if settings.exists() else {}
+    hooks = cast("dict[str, list[HookEntry]]", data.setdefault("hooks", {}))
+    if harness == "cursor":
+        if data.setdefault("version", 1) != 1:
+            raise ValueError("Unsupported Cursor hooks version")
+        for event, action in (("beforeShellExecution", "guard"), ("beforeSubmitPrompt", "start"), ("stop", "stop")):
+            entries = hooks.setdefault(event, [])
+            command = f"./scripts/agent-hooks/adapter cursor {action}"
+            if not any(entry.get("command") == command for entry in entries):
+                entries.append({"command": command})
+    else:
+        for event, action in (("PreToolUse", "guard"), ("UserPromptSubmit", "start"), ("Stop", "stop")):
+            entries = hooks.setdefault(event, [])
+            command = f'"$(git rev-parse --show-toplevel)/scripts/agent-hooks/adapter" codex {action}'
+            if command not in hook_commands(entries):
+                extra = {"matcher": "Bash"} if action == "guard" else {}
+                entries.append({**extra, "hooks": [{"type": "command", "command": command, "timeout": 300}]})
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+    print(f"  configured {settings.relative_to(root)}. Review and trust these hooks in {harness}.")
+
+
 def configure_harness(root: Path, include_claude: bool, include_cursor: bool, include_agents: bool) -> None:
     if include_claude:
         print(f"  {'merged' if merge_settings(root) else 'kept'} .claude/settings.json hooks")
@@ -887,8 +982,21 @@ def install_files(root: Path, opts: InitOptions) -> bool:
     cursor = opts.harness in ("all", "cursor") or (opts.harness == "auto" and (root / ".cursor").is_dir())
     for path in copy_kit(root, include_hooks, claude, cursor):
         print(f"  wrote {path}")
+    if cursor:
+        native_hooks(root, "cursor")
+    if opts.harness in ("all", "codex") or (opts.harness == "auto" and (root / ".codex").is_dir()):
+        native_hooks(root, "codex")
     configure_harness(root, claude, cursor, opts.harness != "none")
     return include_hooks
+
+
+def discovery_rules(checks: list[Entry]) -> list[dict[str, object]]:
+    commands = {
+        "pytest": (["uv", "run", "pytest", "--collect-only", "--verbosity=-1", "--color=no"], r"^(.+::.+)$"),
+        "go-test": (["go", "test", "-list", "^Test", "./..."], r"^(Test\w+)$"),
+        "cargo-test": (["cargo", "test", "--workspace", "--", "--list"], r"^(.+): test$"),
+    }
+    return [{"check": c.id, "run": commands[c.id][0], "pattern": commands[c.id][1]} for c in checks if c.id in commands]
 
 
 def init(root: Path, opts: InitOptions) -> int:
@@ -908,6 +1016,7 @@ def init(root: Path, opts: InitOptions) -> int:
     github = not opts.no_ci and (opts.github or github_remote(root))
     suggested = [c for s in stacks for c in s.checks if github or c.id != "actionlint" or (root / ".github/workflows").is_dir()]
     policy: dict[str, object] = {
+        "auto_mutations": [], "discovery": [] if (root / "checks.json").exists() else discovery_rules(suggested),
         "protect": [], "review": [], "tests": [], "coverage": {}, "mutations": [], "journeys": [],
         "exceptions": {"secrets": "The scanner checks staged changes and commit history, not untracked probes."},
     }
@@ -990,6 +1099,8 @@ def _add_template(root: Path, name: str, force: bool) -> None:
 
 
 def _add_harness_or_hooks(root: Path, piece: str, force: bool) -> None:
+    if piece in {"harness:codex", "harness:cursor"}:
+        native_hooks(root, piece.split(":")[1])
     if piece == "harness:claude":
         for src in sorted(p for p in (KIT / ".claude").rglob("*") if p.is_file()):
             rel = src.relative_to(KIT)
@@ -1001,7 +1112,7 @@ def _add_harness_or_hooks(root: Path, piece: str, force: bool) -> None:
         rel = Path(".cursor") / "rules" / "agent-ready.mdc"
         print(f"  {copy_editable_file(KIT / rel, root / rel, rel, force)} {rel}")
         print(f"  {upsert_agents(root)} AGENTS.md checks block")
-    elif piece == "harness:agents":
+    elif piece in {"harness:agents", "harness:codex"}:
         print(f"  {upsert_agents(root)} AGENTS.md checks block")
     elif piece == "hooks:git":
         for src in sorted(p for p in (KIT / ".githooks").rglob("*") if p.is_file()):
@@ -1057,6 +1168,7 @@ def list_catalog() -> int:
         (
             "Stack presets",
             [
+                *((f"preset:{name}", f"{name} starter configuration") for name in EXTRA),
                 ("preset:ts", "TypeScript/ESLint/Prettier/Knip starter configs"),
                 ("preset:python", "Ruff and basedpyright starter config (pyproject.checks.toml)"),
                 ("preset:go", "Strict .golangci.yml preset"),
@@ -1076,7 +1188,8 @@ def list_catalog() -> int:
             "Harnesses",
             [
                 ("harness:claude", "AGENTS.md + CLAUDE.md + .claude/hooks/ + .claude/settings.json"),
-                ("harness:cursor", "AGENTS.md + .cursor/rules/agent-ready.mdc"),
+                ("harness:cursor", "AGENTS.md, Cursor rule and native hooks"),
+                ("harness:codex", "AGENTS.md and Codex project hooks"),
                 ("harness:agents", "AGENTS.md checks block only"),
             ],
         ),
@@ -1279,6 +1392,17 @@ def github_rules(repository: str, apply: bool) -> int:
     return 0
 
 
+def required_workflow(repository: str, commit: str, image: str) -> int:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or not re.fullmatch("[a-f0-9]{40}", commit):
+        raise ValueError("Use a trusted CLI repository (owner/name) and its full commit SHA.")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}", image):
+        raise ValueError("Use a prebuilt public image pinned by sha256 digest.")
+    template = (ROOT / "ci/required.yml").read_text()
+    print(template.replace("TRUSTED_COMMIT", commit).replace("TRUSTED_IMAGE", image)
+          .replace("TRUSTED_REPOSITORY", repository), end="")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-ready", description="Install and compose the agent-ready check kit.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1287,6 +1411,11 @@ def build_parser() -> argparse.ArgumentParser:
     rules = sub.add_parser("github-rules", help="preview an additive GitHub default branch ruleset")
     rules.add_argument("repository", help="owner/repository")
     rules.add_argument("--apply", action="store_true", help="create the ruleset after successful Actions runs")
+    hosted = sub.add_parser("required-workflow", help="render an organization-managed GitHub Actions workflow")
+    hosted.add_argument("--repository", required=True)
+    hosted.add_argument("--commit", required=True)
+    hosted.add_argument("--image", required=True)
+    sub.add_parser("sandbox", help="run the gate or a disposable command in offline Docker")
     sub.add_parser("gate", help="verify a change against an approved commit (run from the target root)")
     sub.add_parser("list", help="list available modular pieces")
 
@@ -1314,9 +1443,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["sandbox"]:
+        return subprocess.run([sys.executable, "-I", str(ROOT / "bin/sandbox"), *argv[1:]], check=False).returncode
     if argv[:1] == ["gate"]:
         return subprocess.run([sys.executable, "-I", str(KIT / "scripts/gate"), *argv[1:]], check=False).returncode
-    return dispatch(build_parser().parse_args(argv))
+    args = build_parser().parse_args(argv)
+    if args.command == "required-workflow":
+        return required_workflow(args.repository, args.commit, args.image)
+    return dispatch(args)
 
 
 def dispatch(args: argparse.Namespace) -> int:

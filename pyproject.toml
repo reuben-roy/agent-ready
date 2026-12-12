@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-ready"
+version = "0.3.0"
+description = "Local checks and independent review for agent-assisted projects"
+requires-python = ">=3.9"
+license = "MIT"
+readme = "README.md"
+
+[project.scripts]
+agent-ready = "agent_ready:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["agent_ready"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"bin/agent-ready" = "agent_ready/bin/agent-ready"
+"bin/sandbox" = "agent_ready/bin/sandbox"
+"bin/adapter" = "agent_ready/bin/adapter"
+"ci/required.yml" = "agent_ready/ci/required.yml"
+"kit" = "agent_ready/kit"
+"presets" = "agent_ready/presets"
+"templates" = "agent_ready/templates"
+"references" = "agent_ready/references"
+"docs" = "agent_ready/docs"
+"SKILL.md" = "agent_ready/SKILL.md"
+"PROMPT.md" = "agent_ready/PROMPT.md"

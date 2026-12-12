@@ -1,31 +1,19 @@
-# Roadmap
+# Agent Ready scope
 
-## Current implementation
+## Implemented
 
-- Local Git approval, a trusted-base gate, changed-test replay, targeted mutations and coverage for nested projects.
-- Optional GitHub Actions, bundled action pins, explicit ruleset preview and additive installation with readback.
-- Owner decisions, verified evidence paths and a regression benchmark with a complete Python installation.
-- Safer setup, stale canary invalidation, mandatory verification drivers and protection against new baseline debt.
+- Local Git approval, comparison with a trusted base, replay of changed tests, configuration protection, explicit scope, owner decisions and evidence history.
+- Independent owner-supplied acceptance tests, targeted mistakes, automatic probes on edited Python operators, and test discovery comparisons. Pytest, Go and Rust get starter discovery commands.
+- Browser, loopback API, command and Appium journey drivers with observed state traces. Verification and formal modeling templates remain available.
+- Claude Code, Codex and Cursor hooks alongside Git hooks, local-only setup and optional GitHub Actions. Organization administrators can render a separate required workflow with pinned tools and an offline container.
+- Local Docker isolation for the gate and individual offline tasks, with a sample image for universal checks. Linux runner only.
+- Project detection and starter checks for Node, Python, Swift, Go, Rust, Maven/Gradle, Ruby, CMake and Elixir. CI exercises selected native test entries, canaries and the report UI for Node, Python, Go and Rust. The Python fixture also exercises a complete installation.
+- Local Python wheel and npm package builds, a Homebrew HEAD formula and a [paired model trial](../benchmarks/README.md).
 
-## Completed in v0.2
+## Boundaries and next evaluations
 
-- **Artifact serving in `--ui` mode & stale artifact cleanup (`kit/scripts/check`):** `serve_ui` serves `.checks/` and allowlisted repo-relative verification artifacts with path-traversal protection, and `evaluate_check` clears `.checks/artifacts/<check_id>/` before each run.
-- **Visual Mermaid statecharts (`kit/scripts/check`):** `.mmd`/`.mermaid` artifacts render visually in `.checks/report.html` alongside source fallback.
-- **Go & Rust hardening (`bin/agent-ready`):** Go canaries live in an isolated `agent_ready_canary` subpackage with non-empty `go-test` expectations; `golangci-lint` is pinned and verified inside a temp dir in CI; Rust supports virtual workspaces (`--workspace` + member canary detection).
-- **Monorepo markdown guard (`kit/scripts/checks/no-unsolicited-markdown`):** allows standard documentation filenames (`README.md`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`) inside nested package directories.
-- **Enforced baseline-debt ratchet (`kit/scripts/checks/baseline-ratchet`):** tracks suppression/baseline files and fails if debt grows.
-- **Portable verification & formal templates (`templates/`, `references/verification.md`):** bundled `template:verify` and `template:formal` scaffolds plus a dedicated verification reference guide.
-- **Modular CLI & multi-harness support (`bin/agent-ready`):** added `list`, `add`, `doctor`, `--with-configs`, `--harness`, `--no-ci`, `--no-hooks`, Cursor `.cursor/rules/agent-ready.mdc`, and starter `presets/`.
-- **MIT License & repo polish:** added `LICENSE` and portable skill paths.
-
-## Future Work
-
-- Independently hosted GitHub App or centrally administered workflow and stronger isolation for untrusted code. The current workflow needs external protection against edits.
-- Project-specific browser, desktop, mobile and API driver libraries and model-to-implementation adapters.
-- Broader compiler-backed analysis, automatic mutation selection and per-language discovery measurements.
-- Controlled comparisons of coding models with and without the gate, including false blocks, cost, time and manual intervention.
-
-- **Native Cursor/Codex pre-tool hook integration:** wire equivalent `guard-git` and turn-end checks natively for Cursor and Codex once their hook APIs stabilize, while keeping `.githooks` and CI as the universal backstop.
-- **Package manager distribution:** distribute `agent-ready` via `brew`, `uv tool install`, and `npx` alongside the git-clone skill installation.
-- **Additional stack presets:** expand `presets/` and stack auto-detection with strict starter configurations for Java/Kotlin (Maven/Gradle), Ruby, C/C++ (CMake), and Elixir.
-- **CI end-to-end fixture matrix:** run end-to-end smoke checks (`init` + `scripts/check ci` + `--canary` + `--ui`) across live Node, Python, Go, and Rust toolchains in CI.
+- An organization must install and test the independent workflow. Local hooks and local approval refs are mutable. A container isolates its own process tree from host resources, while a host agent retains its existing permissions.
+- The new stack presets need the target's real dependencies, compiler settings and examples. Native app checks require a provisioned session and real selectors. Validate the adapters against each supported application.
+- Test additional mutation operators and qualified discovery formats on real repositories. Track equivalent mutations and false alarms before broadening defaults.
+- Compare longer, open-ended coding tasks with independently scored outcomes, including later regressions and repair costs. The local trials use a constrained patch menu.
+- Publish signed packages, images and a maintained Homebrew tap only through an owner-authorized release.
