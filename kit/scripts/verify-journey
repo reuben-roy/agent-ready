@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import importlib
 import json
@@ -59,20 +60,51 @@ def observe(spec: Data, step: Data) -> str:
     raise ValueError("Unknown driver or invalid command")
 
 
+def actions(spec: Data) -> list[Data]:
+    if "explore" not in spec:
+        if not spec["steps"]:
+            raise ValueError("An empty journey cannot prove behavior")
+        return spec["steps"]
+    options: Data = spec["explore"]
+    if "steps" in spec or set(options) != {"seed", "count", "actions"}:
+        raise ValueError("Use steps or explore with seed, count and actions")
+    seed, count = options["seed"], options["count"]
+    if type(seed) is not int or type(count) is not int or not 1 <= count <= 1000:
+        raise ValueError("Exploration requires an integer seed and 1 to 1000 actions")
+    state = spec["initial"]
+    path: list[Data] = []
+    for index in range(count):
+        transitions: Data = spec["transitions"][state]
+        choices = sorted(transitions)
+        if not choices:
+            raise ValueError(f"No allowed events at {state}. Add a reset event or shorten the run.")
+        digest = hashlib.sha256(f"{seed}:{index}".encode()).digest()
+        event = choices[int.from_bytes(digest, "big") % len(choices)]
+        path.append({**options["actions"][event], "event": event})
+        state = transitions[event]
+    return path
+
+
 def replay(spec: Data, folder: Path, driver: Callable[[Data], str]) -> None:
     trace: list[Data] = []
     state = spec["initial"]
-    if not spec["steps"]:
-        raise ValueError("An empty journey cannot prove behavior")
-    for step in spec["steps"]:
-        event = step["event"]
-        expected = spec["transitions"][state][event]
-        actual = driver(step)
-        trace.append({"from": state, "event": event, "expected": expected, "observed": actual})
+    steps = actions(spec)
+    if "explore" in spec:
+        events = [step["event"] for step in steps]
+        (folder / "events.json").write_text(json.dumps({"seed": spec["explore"]["seed"], "events": events}) + "\n")
+    try:
+        for step in steps:
+            event = step["event"]
+            expected = spec["transitions"][state][event]
+            record: Data = {"from": state, "event": event, "expected": expected, "observed": None}
+            trace.append(record)
+            actual = driver(step)
+            record["observed"] = actual
+            if actual != expected:
+                raise ValueError(f"Step {len(trace)} — {state} → {event} expected {expected}, observed {actual}")
+            state = actual
+    finally:
         (folder / "trace.json").write_text(json.dumps(trace, indent=2) + "\n")
-        if actual != expected:
-            raise ValueError(f"{state} → {event} expected {expected}, observed {actual}")
-        state = actual
     print(f"Verified {len(trace)} transitions ending in {state}")
 
 

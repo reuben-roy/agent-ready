@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -142,6 +143,10 @@ def check_path_entry(entry: dict[str, object], staged: bool, base_ref: str, fail
             print(f"{label}: {current}/{max_val} (ratchet can tighten by {max_val - current})")
         return
     raw_base = read_base(path_str, base_ref)
+    if raw_base is None and raw_cur is not None and "initial_sha256" in entry:
+        if hashlib.sha256(raw_cur.encode()).hexdigest() != entry["initial_sha256"]:
+            failures.append(f"{label}: initial baseline differs from the reviewed snapshot")
+        return
     base = count_baseline(path_str, raw_base) if raw_base is not None else 0
     if base is None:
         failures.append(f"{label}: cannot parse trusted baseline")

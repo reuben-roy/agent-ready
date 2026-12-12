@@ -44,12 +44,74 @@ Blocked, Needs your decision and Unverified all exit nonzero. Review `.checks/de
 
 After local approval, the installed pre-push hook reads the gate from the approved revision and only checks pushes of the current commit. With no approval it runs the fast push checks. For local-only projects invoke the external gate before accepting changes. A Git hook cannot stop someone with full local write access. Work in an isolated account or environment and keep privileged tokens outside it.
 
+## Required checks
+
+`doctor` reads the configuration and labels configured checks **not run**. The gate runs the checks, records outcomes and challenges the protections with deliberate mistakes. A missing tool, a disabled rule, an empty test inventory or an obvious placeholder command cannot earn a clean result. These checks catch common mistakes. A reviewer still needs to inspect what the commands actually cover.
+
+| Root project | Minimum checks in addition to secret scanning and existing issue limits |
+| --- | --- |
+| Node, JavaScript or TypeScript | ESLint, TypeScript checking, Prettier, Knip, import boundaries, tests and discovery. Also a production build if the package defines one. |
+| Python | Ruff lint and formatting, BasedPyright, Python health, import boundaries, tests and discovery |
+| Go | gofmt, golangci-lint, tests and discovery |
+| Rust | rustfmt, Clippy, tests and discovery |
+| Swift | SwiftLint and Swift tests |
+| Maven or Gradle | Project tests |
+| Ruby | RuboCop and RSpec |
+| CMake | Build and CTest |
+| Elixir | Formatting and tests |
+
+Requirements combine when several manifests exist at the root. Unrecognized projects still need a test or runtime check and an effective challenge. Nested applications need explicit coverage mappings. Add their language checks separately. See [stack setup](../references/stacks.md) for dependencies and limitations.
+
+For Node projects with a common browser entry point, the gate requires a named user journey and fresh evidence. Detection includes root or public `index.html`, `src/app.html`, `src/pages/index.astro` and common Next.js home pages. For other apps add real journeys even when detection misses them. Use a [journey driver](journeys.md) or the project's existing end-to-end tests. A named journey links evidence to a check. Confirm it exercises the actual app. When a build is registered, the runner waits for it before exercising the app and skips those checks if the build fails.
+
+Keep existing tools when they serve the same purpose. For example, a project with custom lint and unused-code commands can add this field to its existing policy.
+
+```json
+{"tools": {"eslint": "web-lint", "knip": "unused-code"}}
+```
+
+Each value names a real check ID in `checks.json` with the matching layer. Dead code and existing issue limits use the `lint` layer. Use distinct checks for different purposes, each with a planted violation and specific diagnostic. A targeted mutation can challenge a test instead. Exceptions for builds and secret scanning must be explained. They still run. Adapt the discovery command when replacing a test runner.
+
+**Upgrading an existing project** requires a separate change. Rerun setup from the trusted installation. It preserves customized files, registries, policies and workflows. Merge the suggested checks, canaries, discovery commands and relevant preset changes. Run `doctor` and the full setup gate, then review the policy change independently. For an existing file of known issues introduced for the first time, a path rule in `.checks-baselines.json` can pin its reviewed UTF-8 contents with `initial_sha256`. Once the trusted base contains the file, the normal count comparison applies. An explicit `max` takes precedence.
+
+## Prove a bug fix
+
+For a reported bug, use the ID of the test suite and a diagnostic specific to the failing assertion. This example assumes the new test checks that a negative quantity costs zero and Vitest reports the old total as −25.
+
+```sh
+agent-ready gate --request "A negative quantity should cost zero" \
+  --prove-fix test 'expected -25 to be +0'
+```
+
+The candidate suite must pass. In a disposable checkout, the approved suite must also pass before the gate copies in the proposed tests and fixtures. The selected suite must then fail with the specified text. Choose a distinctive assertion message. A generic error or incidental text can be misleading. The gate separately replays changed original tests against the new code.
+
+On recognized projects, an application code change goes to review if the gate sees no added or changed test expectation, no mutation covering each changed source file and no independent acceptance test or explicit bug reproduction. This signal is heuristic. A new assertion can exercise the wrong behavior. Existing expectations that change also need review.
+
+## Optional limits on changes
+
+Owners can add a `changes` object to the policy. Each field is optional. Choose limits appropriate to the project and replace the example email addresses with approved Git identities before enabling them.
+
+```json
+{
+  "changes": {
+    "review_over_files": 12,
+    "review_over_lines": 400,
+    "authors": ["owner@example.org"],
+    "committers": ["owner@example.org"],
+    "no_coauthors": true
+  }
+}
+```
+
+Exceeding either size limit requests review. Lines count text additions and deletions. Identity rules check the Git email fields and co-author trailers on every submitted commit since the approved base. A violation blocks the change. The temporary GitHub pull-request merge is excluded from the identity check only when the event, SHA and both parents agree. Verification still tests the merged code. Git metadata can be forged. Use independent access controls for authentication.
+
 ## Project policy
 
 The starter `.agent-ready.json` is intentionally small. An example for a Python order service follows. Replace the example paths, IDs, error text and command assumptions with the real project values.
 
 ```json
 {
+  "discovery": [{"check": "pytest", "run": ["uv", "run", "pytest", "--collect-only", "-q"], "pattern": "^(.+::.+)$"}],
   "protect": ["tools/check-permissions", "architecture/*.json"],
   "review": ["database/*", "deployment/*"],
   "tests": ["contracts/*"],
@@ -109,7 +171,7 @@ Run `agent-ready gate --acceptance "$HOME/owner-tests/shipping.py"`. The script 
 
 ## Test discovery and automatic mutations
 
-New pytest, Go and Rust registries include discovery commands. Existing policy files stay untouched during upgrades. Add the following fields to the policy as appropriate.
+New Vitest, pytest, Go and Rust registries include discovery commands. Existing policy files stay untouched during upgrades. Add the following fields to the policy as appropriate.
 
 ```json
 {

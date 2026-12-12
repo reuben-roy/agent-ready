@@ -1,3 +1,17 @@
 {
-  "rules": []
+  "rules": [
+    {
+      "name": "production-tests",
+      "from": ["src/**", "app/**", "lib/**", "packages/*/src/**"],
+      "exclude": ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*", "**/test_*.py"],
+      "forbid": ["tests", "tests/*", "test/*", "**/__tests__/**", "**/tests/**", "vitest", "@jest/globals", "pytest"],
+      "message": "Move test helpers into the test suite. Production code must run without the test framework."
+    },
+    {
+      "name": "client-server",
+      "from": ["src/client/**", "client/src/**", "packages/*/src/client/**"],
+      "forbid": ["fs", "fs/*", "node:fs", "node:fs/*", "node:child_process", "child_process", "**/server/**"],
+      "message": "Keep server and filesystem operations behind the application API."
+    }
+  ]
 }

@@ -37,3 +37,29 @@ Link the evidence under `journeys` in `.agent-ready.json`. Each check also needs
 ```
 
 The driver checks the listed path. Include rejection and recovery paths and replay relevant counterexamples from the [formal verification guide](../references/verification.md).
+
+## Explore repeatable action sequences
+
+Keep fixed examples for critical requirements. For repeated actions such as paying, retrying and starting another order, replace the model's `steps` and `transitions` fields with the following fields. Use a local fixture with simulated payments and a real reset button.
+
+```json
+{
+  "transitions": {
+    "open": {"pay": "paid"},
+    "paid": {"retry": "paid", "reset": "open"}
+  },
+  "explore": {
+    "seed": 42,
+    "count": 12,
+    "actions": {
+      "pay": {"click": "#pay", "wait": "#receipt"},
+      "retry": {"click": "#retry", "wait": "#already-paid"},
+      "reset": {"click": "#new-order", "wait": "#pay"}
+    }
+  }
+}
+```
+
+The driver chooses from the allowed events at each state. It saves the planned sequence and seed in `events.json` and the observed steps in `trace.json`, including the failing step on a mismatch. Reset the fixture and rerun the same model and seed to reproduce the sequence. Copy the failing prefix into a fixed regression case. Change the seed to sample another path.
+
+Choose 1 to 1,000 actions. Each reachable state must have an outgoing event until the last step. Sampling cannot prove every path works. Test forbidden actions explicitly and check the underlying effects independently.

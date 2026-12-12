@@ -43,6 +43,8 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
           uv python install 3.13
       - name: Run unit tests and regression benchmark
+        env:
+          AGENT_READY_NODE: "1"
         run: python3 -m unittest discover -s tests -v
       - name: Test local package installations
         run: ./tests/packages
