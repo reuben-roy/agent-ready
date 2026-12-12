@@ -9,22 +9,16 @@ if [ ! -f "formal/Model.tla" ] || [ ! -f "formal/Model.cfg" ]; then
   exit 1
 fi
 
-cat > "$ARTIFACTS_DIR/statechart.mmd" <<'EOF'
-stateDiagram-v2
-    [*] --> Idle
-    Idle --> Running: Start
-    Running --> Done: Finish
-    Done --> Idle: Reset
-EOF
-
+if grep -q 'AGENT_READY_EXAMPLE' formal/Model.tla; then
+  echo "Unverified. Replace the example model with the application invariants." >&2
+  exit 2
+fi
 if command -v tlc >/dev/null 2>&1; then
   tlc -config formal/Model.cfg formal/Model.tla
 elif [ -n "${TLA2TOOLS_JAR:-}" ] && [ -f "$TLA2TOOLS_JAR" ]; then
   java -cp "$TLA2TOOLS_JAR" tlc2.TLC -config formal/Model.cfg formal/Model.tla
 else
-  printf '%s\n' "verify-formal: tlc not found (wrote $ARTIFACTS_DIR/statechart.mmd)." >&2
-  printf '%s\n' "Install TLA+ tools (tlc) or set TLA2TOOLS_JAR=/path/to/tla2tools.jar. Set REQUIRE_TLC=1 to fail when tlc is missing." >&2
-  if [ "${REQUIRE_TLC:-0}" = "1" ]; then
-    exit 1
-  fi
+  echo "Unverified. Install tlc or set TLA2TOOLS_JAR." >&2
+  exit 2
 fi
+printf '%s\n' "TLC completed successfully" > "$ARTIFACTS_DIR/tlc.txt"

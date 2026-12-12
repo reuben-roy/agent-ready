@@ -28,5 +28,19 @@ jobs:
         run: ./tests/lint
       - name: Lint GitHub workflows
         run: uvx --from actionlint-py==1.7.12.25 actionlint
-      - name: Run unit tests
+      - name: Install real tools for the Python regression benchmark
+        env:
+          VERSION: 8.30.1
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}"
+          tarball="gitleaks_${VERSION}_linux_x64.tar.gz"
+          curl -fsSL "$base/$tarball" -o "$tarball"
+          curl -fsSL "$base/gitleaks_${VERSION}_checksums.txt" -o checksums
+          sha256sum --check --ignore-missing checksums
+          tar -xzf "$tarball" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          uv python install 3.13
+      - name: Run unit tests and regression benchmark
         run: python3 -m unittest discover -s tests -v
