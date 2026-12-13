@@ -28,5 +28,49 @@ jobs:
         run: ./tests/lint
       - name: Lint GitHub workflows
         run: uvx --from actionlint-py==1.7.12.25 actionlint
-      - name: Run unit tests
+      - name: Install real tools for the Python regression benchmark
+        env:
+          VERSION: 8.30.1
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}"
+          tarball="gitleaks_${VERSION}_linux_x64.tar.gz"
+          curl -fsSL "$base/$tarball" -o "$tarball"
+          curl -fsSL "$base/gitleaks_${VERSION}_checksums.txt" -o checksums
+          sha256sum --check --ignore-missing checksums
+          tar -xzf "$tarball" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          uv python install 3.13
+      - name: Run unit tests and regression benchmark
+        env:
+          AGENT_READY_NODE: "1"
         run: python3 -m unittest discover -s tests -v
+      - name: Test local package installations
+        run: ./tests/packages
+      - name: Run isolated gate and verify container boundaries
+        run: |
+          docker build -t agent-ready:trial ci
+          AGENT_READY_TEST_IMAGE=agent-ready:trial python3 -m unittest discover -s tests -p test_sandbox.py -v
+      - name: Exercise Chromium journeys
+        run: |
+          uv run --no-project --with playwright playwright install --with-deps chromium --only-shell
+          AGENT_READY_BROWSER=1 uv run --no-project --with playwright python -m unittest discover -s tests -p test_journeys.py -v
+
+  fixtures:
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [node, python, go, rust]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        if: matrix.stack == 'python'
+      - name: Run the detected test suite, canary and live report
+        env:
+          STACK: ${{ matrix.stack }}
+        run: python3 tests/stack_smoke.py

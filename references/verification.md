@@ -2,6 +2,8 @@
 
 This guide covers the `verify` and `formal` check layers self-containedly, without requiring external tools or skill packs. Optional external `pstack` skills (`create-verification-skill`, `create-formal-verification-skill`, `statechart`) can accelerate scaffolding if already installed, but are never required.
 
+For acceptance, see [the gate guide](../docs/gate.md). The runtime template requires `VERIFY_SMOKE_CMD` and fresh evidence. Configure the driver in the registered command so both local and hosted checks use it. The formal template requires a project-specific model and a working verifier.
+
 Starter templates live in `templates/verify/` (`agent-ready add template:verify`) and `templates/formal/` (`agent-ready add template:formal`).
 
 ---
@@ -74,6 +76,8 @@ Starter TLA+ files live in `templates/formal/formal/Model.tla`, `templates/forma
 - Model the real states, guards, and failure transitions present in the implementation—never simplify away retries, partial failures, or concurrent steps just to make the model pass.
 - Reference the exact source symbols and file paths next to the model's actions/states in `formal/` docs or spec headers so model and code stay aligned when either changes.
 
+Add an implementation test that feeds the same actions to the actual application and the model, then compares the observable transitions and outcomes. Preserve any mismatches as regression cases.
+
 ### Step 4: Prove every spec fails on a broken variant
 
 Every formal spec must have a verified failure case (a canary or mutation check):
@@ -88,4 +92,4 @@ When a formal check uncovers a counterexample in real code, **never** weaken the
 
 ### Step 6: Export Mermaid `.mmd` statecharts
 
-Emit a Mermaid `stateDiagram-v2` (`.mmd`) diagram representing the modeled states and transitions into `$CHECK_ARTIFACTS_DIR` (for example `$CHECK_ARTIFACTS_DIR/statechart.mmd`, as demonstrated in `templates/formal/scripts/verify-formal`). `scripts/check` includes `.mmd` artifacts in `.checks/report.html` so reviewers can inspect the verified state machine visually alongside the check result.
+Emit a Mermaid `stateDiagram-v2` (`.mmd`) diagram representing the modeled states and transitions into `$CHECK_ARTIFACTS_DIR` (for example `$CHECK_ARTIFACTS_DIR/statechart.mmd`). `scripts/check` includes `.mmd` artifacts in `.checks/report.html` so reviewers can inspect the verified state machine visually alongside the check result.

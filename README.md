@@ -1,91 +1,137 @@
-# agent-ready
+# Agent Ready
 
-Modular, editable check software and an agent skill for making any repository fast and safe for autonomous coding — usable with Claude Code, Cursor, Codex, Antigravity, or plain git and CI with no AI agent at all.
+Give your coding agent one instruction.
 
-Inspired by Lauren Tan's (`@poteto`) AI Engineer talk *"All Code Is Slop (Except Mine)"*: put deterministic checks first, runtime/formal verification second, and prose last — all driven by one editable registry (`checks.json`) and one zero-daemon runner (`scripts/check`).
+> Set up this project with `$agent-ready`. Find what users rely on, test it, and show me a deliberate mistake getting caught. Leave approvals and publishing to me.
 
-## What it provides
+**You describe what should work. Your agent has to show its work.** Agent Ready sets up repeatable checks for coding mistakes, unused code and broken behavior. It also flags changes to the rules and tests used to judge the agent’s work.
 
-- **One check registry (`checks.json`) & runner (`scripts/check`)** shared across git hooks (`pre-commit`, `pre-push`), Claude Code hooks (`PreToolUse`, `Stop`), GitHub Actions CI, and people.
-- **Tiers:** `commit` (fast, <10s), `push`, and `ci` (full suite + `verify`/`formal` checks).
-- **Canary verification (`scripts/check --canary`):** plants known violations and proves every check goes red with its expected message and returns green when removed.
-- **Live HTML report & interactive rule UI:** `scripts/check --open` streams live git-tree progress to `.checks/report.html` with severity tiers (`critical`, `major`, `warning`, `info`), Mermaid statecharts, and verification artifacts; `scripts/check --ui` serves a local UI to toggle checks/rules and inspect artifacts.
-- **Built-in universal checks (`kit/scripts/checks/`):**
-  - `no-new-comments`: blocks new narrating comments across 30+ languages (allows directives and URL-cited external constraints).
-  - `no-unsolicited-markdown`: blocks stray `.md`/`.mdx` notes outside approved docs, package READMEs, and agent directories.
-  - `baseline-ratchet`: tracks baseline debt and suppression counts in `.checks-baselines.json` so debt never grows.
-  - `boundary`: enforces folder/import boundary rules configured in `.checks-boundaries.json`.
-  - `secrets`: gitleaks scan on staged/CI changes.
-  - `shellcheck` & `actionlint`: wrapper scripts using local binaries or `uvx`.
-- **Editable presets & templates:** starter strict configs in `presets/` (`ts`, `python`, `go`, `rust`, `swift`, `universal`) and portable starter templates in `templates/` (`verify`, `formal`).
-- **Multi-stack detection & multi-harness support:** auto-detects Node/TypeScript (npm/pnpm/yarn/bun), Python, Swift, Go, and Rust (including virtual workspaces), and supports `AGENTS.md`, Claude Code (`.claude/` + `CLAUDE.md`), and Cursor (`.cursor/rules/agent-ready.mdc`).
+For example, three $25 items should cost $75. An agent could break the calculation and weaken the test to accept any positive amount. Agent Ready runs the old test against the new code and shows the wrong total in the owner report. For a new requirement, such as free shipping at $75, you also need a test for that new behavior.
 
-## Prerequisites
+**GitHub is optional.** You can work entirely in local Git. GitHub projects get an Actions pipeline by default. An independently managed workflow is available for organizations that want enforcement outside the project.
 
-- **Required:** `python3` (3.9+) and `git`.
-- **Recommended local tools:** `gitleaks` (for `secrets`), plus `shellcheck` and `actionlint` (or [`uv`](https://docs.astral.sh/uv/) so `uvx` runs them on demand).
-- Run `bin/agent-ready doctor` inside any repo to verify local prerequisites and wiring.
+## Start here
 
-## Install & CLI usage
-
-Clone anywhere (or into your skills directory for agent discovery):
+If the skill is already installed, use the prompt above. Otherwise, give your agent the [setup prompt](PROMPT.md) and this repository. To install the skill from a trusted checkout, place it at `~/.agents/skills/agent-ready`. For a fresh clone use the following command.
 
 ```sh
 git clone https://github.com/reuben-roy/agent-ready.git ~/.agents/skills/agent-ready
 ```
 
-Browse the modular catalog, initialize a repository, cherry-pick individual pieces, or diagnose an existing setup:
+The setup agent should preserve your work, install checks for the actual project, run them against real examples, and show you what still needs attention. A new installation requires a separate owner review. **Never ask the implementing agent to approve its own baseline.**
+
+### When your agent says “done”
+
+Give it this follow-up prompt.
+
+> Check the exact change against my approved version. Show me what you tested, what broke, and what you couldn’t verify. For a bug fix, show the new test failing on the old version for the reason I reported, then passing on the fix.
+
+You can describe an outcome in ordinary language, such as “A negative order quantity should cost zero.” The agent turns that example into a test. Check the example and the evidence yourself. For important changes, keep a separate test under your control.
+
+### What to look for
+
+Open `.checks/decision.html` after verification. It shows both commits, the request, changed files, evidence and anything that needs judgment. Its **Code quality** section distinguishes checks that passed, failed or never ran. A missing or outdated report is no proof of success.
+
+| Decision | What to do |
+| --- | --- |
+| **Verified** | Review the evidence for the requested behavior before accepting this exact commit. |
+| **Blocked** | Ask the agent to correct the failure and demonstrate the fix. |
+| **Needs your decision** | Review changed expectations, sensitive files or lost tests. |
+| **Unverified** | Ask for the missing test, evidence, platform or prerequisite. |
+| **Setup checked** | Inspect the initial protections before choosing a baseline. |
+
+A green result only covers the behaviors tested. In [50 small, reproducible model trials](benchmarks/README.md), existing tests missed nine incomplete implementations even with regression replay. Adding an independent test for the requested behavior caught those nine cases.
+
+## Choose where checks run
+
+| Setup | What it does |
+| --- | --- |
+| Local Git | Hooks give fast feedback. The installed CLI compares the committed change with a locally approved revision. No account, remote or Docker required. |
+| Offline Docker | A disposable Linux container runs the gate or a single task with no external network, host checkout, credentials or Docker socket mounted. Bring a trusted image with the required dependencies. |
+| GitHub Actions | The project pipeline runs checks on pull requests and uploads evidence. An owner can separately enable required checks. |
+| Centrally managed GitHub workflow | An organization can require a workflow stored elsewhere, with a pinned tool revision and container image. Project edits cannot change that separate workflow. |
+
+Local hooks can be bypassed by anyone with sufficient access. A project-owned workflow can itself be edited. Keep approvals, trusted tests, deployment permissions and the independent evaluator outside the implementing agent's control. See the [owner guide](docs/gate.md) and [isolation and hosted setup](docs/isolation.md).
+
+## What gets checked
+
+A passing test alone no longer qualifies a recognized project for setup. The gate checks for [required protections by project type](docs/gate.md#required-checks) and reports missing ones. The setup agent adapts them to the project.
+
+- **Coding mistakes and dead code.** Node projects get strict TypeScript or checked JavaScript, ESLint, Prettier, Knip and a production build when one is defined. Python gets Ruff, BasedPyright and a source scan for unused private helpers, unreachable statements, empty tests and silently ignored errors. Both get import rules to keep test dependencies out of production code.
+- **Evidence for a fix.** The agent can use `--prove-fix` to show a new regression test catching the actual bug on the old implementation. Application changes without fresh test expectations or other supported proof go to review on recognized projects.
+- **Regression and tampering.** Detect edits to guards, skipped tests, removed fixtures, lost assertions, new suppressions and risky configuration changes. Replay changed tests from the approved version.
+- **Whether tests still work.** Plant known violations and require the expected diagnostic and recovery. Compare discovered test names, challenge specified behavior and optionally generate mistakes on edited Python lines.
+- **Whether the request works.** Run an independent owner test with `--acceptance`. [Journey drivers](docs/journeys.md) compare expected state transitions with observed browser, API, command or native app behavior. Replay the same generated sequence of actions to reproduce a failure. Keep fresh traces and screenshots.
+- **Project health.** Check secrets, dependency boundaries, new baseline debt, comments, unsolicited Markdown, shell scripts and Actions workflows. [Stack presets](references/stacks.md) cover Node/TypeScript, Python, Swift, Go, Rust, JVM projects using Maven or Gradle, Ruby, CMake and Elixir. The agent adapts starter commands to the actual toolchain.
+- **Feedback while coding.** Git hooks, Claude Code, Codex and Cursor can intercept risky shell commands or run checks before a turn ends. The [Codex](https://developers.openai.com/codex/hooks/) and [Cursor](https://cursor.com/docs/agent/hooks) integrations require host support and trust. Select `--harness codex`, `cursor`, `claude`, `agents`, `all` or `none`. Auto mode installs Claude and AGENTS guidance and detects existing Codex and Cursor directories.
+
+## CLI setup
+
+Use Python 3.9+ and Git. Install Gitleaks for secret scanning and ShellCheck and actionlint where applicable. The wrappers can use uvx for the latter two. Project-specific checks need their own toolchains.
+
+From the target Git root, use the trusted installation outside that checkout.
 
 ```sh
-# Browse every modular piece (runner, checks, presets, templates, harnesses, hooks, CI)
-bin/agent-ready list
-
-# Full setup in a repo (safe to rerun; updates vendored scripts without overwriting checks.json)
-bin/agent-ready init /path/to/repo
-
-# Full setup + starter tool configs, choosing harness integration or skipping CI/hooks
-bin/agent-ready init /path/to/repo --with-configs --harness cursor
-bin/agent-ready init /path/to/repo --harness none --no-ci
-
-# Cherry-pick individual pieces into any repo (with or without checks.json)
-bin/agent-ready add boundary --repo /path/to/repo
-bin/agent-ready add template:verify template:formal --repo /path/to/repo
-bin/agent-ready add preset:ts harness:cursor --repo /path/to/repo
-bin/agent-ready add runner no-new-comments hooks:git --repo /path/to/repo
-
-# Diagnose git hooks, scripts/check, checks.json, local binaries, and harnesses
-bin/agent-ready doctor /path/to/repo
+agent_ready="$HOME/.agents/skills/agent-ready/bin/agent-ready"
+"$agent_ready" init --with-configs
+"$agent_ready" doctor
+scripts/check --list
 ```
 
-Inside a configured repo:
+Use `--no-ci` to skip GitHub files, `--github` to generate them explicitly, `--offline` for bundled action pins or `--no-hooks` to keep Git hook installation separate. Re-running setup preserves existing registries and policies. Review suggested additions and merge them deliberately.
+
+After configuring and committing the setup, verify it. The owner alone chooses the full reviewed commit ID.
 
 ```sh
-scripts/check commit       # fast pre-commit tier
-scripts/check              # push tier
-scripts/check ci --open    # full CI tier + live HTML report
-scripts/check --fix        # run autofixes and recheck
-scripts/check --canary     # prove every check bites
-scripts/check --ui         # local UI to toggle checks/rules and view artifacts
+"$agent_ready" gate --setup
+"$agent_ready" approve FULL_REVIEWED_COMMIT_ID
 ```
 
-To use as an agent skill, give any coding agent the prompt in [PROMPT.md](PROMPT.md) (or invoke `$agent-ready` / `/agent-ready` depending on your harness).
+After each committed change, verify from a clean checkout. The request labels the report. An acceptance test makes a requirement executable.
 
-## Repo layout
+```sh
+"$agent_ready" gate --request "Free shipping starts at 75" \
+  --scope 'orders/*' --scope 'tests/*' --acceptance "$HOME/owner-tests/shipping.py"
+```
 
-- `bin/agent-ready` — CLI (`list`, `init`, `add`, `doctor`) & stack detector.
-- `kit/` — vendored check runner (`scripts/check`), universal checks (`scripts/checks/*`), `.githooks/`, `.claude/hooks/`, and `.cursor/rules/agent-ready.mdc`.
-- `presets/` — editable starter strictness configs for `ts`, `python`, `go`, `rust`, `swift`, and `universal`.
-- `templates/` — starter verification (`templates/verify/`) and formal (`templates/formal/`) scaffolds.
-- `references/` — detailed guides for [stack configs](references/stacks.md) and [verification & formal specs](references/verification.md).
-- `SKILL.md` — end-to-end agent workflow for onboarding any repository.
-- `PROMPT.md` — portable single-prompt entrypoint for coding agents.
-- `docs/roadmap.md` — release summary and future roadmap.
-- `tests/` — kit linter (`tests/lint`) and unit tests (`tests/test_kit.py`).
-- `LICENSE` — MIT License.
+For occasional checks use `gate --base TRUSTED_ANCESTOR` without saving an approval. Preview optional GitHub rules with `github-rules OWNER/REPO`. Setup never changes hosted permissions.
 
-## Development & testing
+### Other installation options
+
+From this repository, `uv tool install .` installs the CLI. To use npx locally, run `npm pack` and then `npx --package /absolute/path/agent-ready-0.3.0.tgz agent-ready list`. A source-only [Homebrew HEAD formula](Formula/agent-ready.rb) is included for a tap. These are local packaging options. No public registry release or tap is assumed. CLI packages do not register a skill with an agent.
+
+### Daily commands
+
+```sh
+scripts/check commit                  # fast feedback
+scripts/check                         # push checks
+scripts/check ci --open               # full checks and live report
+scripts/check --fix                   # configured autofixes and recheck
+scripts/check --canary                # plant violations and verify recovery
+scripts/check --ui                    # inspect evidence and edit rules locally
+"$agent_ready" list
+"$agent_ready" add boundary
+"$agent_ready" add template:verify template:formal
+"$agent_ready" add preset:ts harness:cursor
+```
+
+Changes in the rule editor are protected changes. The detailed `.checks/report.html` includes severity, rule output, artifacts and Mermaid diagrams. The separate owner decision is in `.checks/decision.html` and `.checks/decision.json`.
+
+## Development
+
+The [skill](SKILL.md) drives setup. [The CLI](bin/agent-ready) installs the [portable kit](kit/) and composes [presets](presets/) and [templates](templates/). Read the [roadmap](docs/roadmap.md) for scope and limitations.
 
 ```sh
 ./tests/lint
+uvx --from actionlint-py==1.7.12.25 actionlint
 python3 -m unittest discover -s tests -v
+AGENT_READY_NODE=1 python3 -m unittest discover -s tests -p test_quality.py  # npm, Node and Gitleaks
+./tests/packages
+STACK=node python3 tests/stack_smoke.py  # also python, go and rust
+docker build -t agent-ready:trial ci
+AGENT_READY_TEST_IMAGE=agent-ready:trial python3 -m unittest discover -s tests -p test_sandbox.py
+uv run --no-project --with playwright playwright install chromium --only-shell
+AGENT_READY_BROWSER=1 uv run --no-project --with playwright python -m unittest discover -s tests -p test_journeys.py
 ```
+
+Inspired by Lauren Tan's AI Engineer talk *All Code Is Slop (Except Mine)*. Licensed under [MIT](LICENSE).

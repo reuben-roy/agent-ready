@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -11,6 +12,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 KIT = ROOT / "kit"
@@ -19,20 +21,38 @@ TEMPLATES = ROOT / "templates"
 BEGIN, END = "<!-- agent-ready:begin -->", "<!-- agent-ready:end -->"
 GITLEAKS = "8.30.1"
 GOLANGCI_LINT = "2.15.0"
-ACTIONS = (
-    "actions/checkout",
-    "actions/setup-node",
-    "actions/setup-go",
-    "actions/upload-artifact",
-    "astral-sh/setup-uv",
-    "oven-sh/setup-bun",
-    "pnpm/action-setup",
-    "Swatinem/rust-cache",
-)
+PINS = {
+    "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "actions/setup-node": "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+    "actions/setup-go": "d8cbb8045d7f43706b9177cceb36c1f91a6644d5",
+    "actions/upload-artifact": "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+    "astral-sh/setup-uv": "37802adc94f370d6bfd71619e3f0bf239e1f3b78",
+    "oven-sh/setup-bun": "0c5077e51419868618aeaa5fe8019c62421857d6",
+    "pnpm/action-setup": "73e46992e05b19abd31f2f3c20e0e7370d762115",
+    "Swatinem/rust-cache": "d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+}
+GITHUB_ACTIONS_APP = 15368
+PREVIOUS = {
+    "scripts/check": "99b7962cd87d11bcf612029fff7d410a1d2375312fd28426361020b18ed135ac",
+    "scripts/gate": "27d7305a0cc9d82fe8644ec1c34286d7a19c3080f25afe056de95758824fecf9",
+    "scripts/checks/boundary": "bc73195844bf0957eb44c0b3ef0413bffde3ec4f5b5844c44e4d06cb83ae1bcd",
+    "scripts/verify-journey": "5129145457ec7666f4eeb066f0a38443be47dc6a405750c47a6dcf88ea7e803e",
+    "scripts/checks/baseline-ratchet": "bb80f2709321a3660b0a9f9b8e7e0ad4b563a39353986e8917a74cc58814e2c8",
+}
+LEGACY = {
+    "scripts/gate": "7c3d65c9c3c3a4cabcd748d07c462c8f79d584bfeb50831a6b910e0ecd461b53",
+    ".claude/hooks/guard-git": "d54a48e8d36c48653c702138c58863545a266b85089c54ba0f27778e7c9a06e8",
+    "scripts/check": "e769b2328f5ae84e4521d46b367bf5b91c7a4759cb181a61dc4d43536c1705eb",
+    "scripts/checks/baseline-ratchet": "14fb76d361e96b7cffa966e458fd63f6acb70cc0632334afeb254ceab8f134fa",
+    ".githooks/pre-push": "6e49110211cd2549b0827e3869d0cff3c8b65f5fa5952457f60576305e954a76",
+    ".cursor/rules/agent-ready.mdc": "3f342f76ee05d200ddc8057d3165835974620c66f5424a5d36c2d43723f05d72",
+}
 NON_EXEC_SUFFIXES = {".mdc", ".md", ".json", ".toml", ".yml", ".yaml"}
-HARNESS_CHOICES = ("auto", "all", "claude", "cursor", "agents", "none")
-PRESET_NAMES = ("ts", "python", "go", "rust", "swift", "universal")
-STACK_TO_PRESET = {"node": "ts", "python": "python", "go": "go", "rust": "rust", "swift": "swift"}
+HARNESS_CHOICES = ("auto", "all", "claude", "cursor", "codex", "agents", "none")
+EXTRA = ("jvm", "ruby", "cmake", "elixir")
+PRESET_NAMES = (*EXTRA, "ts", "python", "go", "rust", "swift", "universal")
+STACK_TO_PRESET = {**{name: name for name in EXTRA},
+                   "node": "ts", "python": "python", "go": "go", "rust": "rust", "swift": "swift"}
 TEMPLATE_NAMES = ("verify", "formal")
 UNIVERSAL_CHECK_IDS = (
     "no-new-comments",
@@ -42,7 +62,7 @@ UNIVERSAL_CHECK_IDS = (
     "shellcheck",
     "actionlint",
 )
-HARNESS_PIECES = ("harness:claude", "harness:cursor", "harness:agents")
+HARNESS_PIECES = ("harness:codex", "harness:claude", "harness:cursor", "harness:agents")
 OTHER_PIECES = ("runner", "boundary", "hooks:git", "ci:github")
 VALID_PIECES = {
     *OTHER_PIECES,
@@ -55,25 +75,14 @@ VALID_PIECES = {
 AGENTS_BLOCK = f"""{BEGIN}
 ## Checks
 
-`scripts/check` is this repo's feedback loop, and `checks.json` is its rule table.
-Run it before you hand work back; it exits 0 when the work is done.
-
-- `scripts/check commit` runs the fast tier, `scripts/check` the push tier, `scripts/check ci` everything.
-- `scripts/check --fix` applies every autofix and rechecks. A failure prints its fix; apply it and rerun.
-- `scripts/check --list` prints each rule beside its severity and the check that enforces it.
-- `scripts/check --canary` plants a known violation for each check and proves the check goes red.
-- `scripts/check --disable <id|check:rule>` / `--enable <id|check:rule>` turns rules on and off in `checks.json`.
-- Git hooks run the commit tier on commit and the push tier on push; CI runs the ci tier.
-- The report is `.checks/report.html` (`scripts/check --open` streams live; `scripts/check --ui` toggles rules).
+Run `scripts/check commit` while editing, `scripts/check ci` before handoff, then verify the clean commit
+against the owner's approved base with the external Agent Ready gate. Report failures and missing evidence.
+Use disposable data. Leave approvals, publishing and permissions to the owner.
 
 ## When you fix a bug or take a correction
 
-Do not leave comments or unsolicited `.md` notes explaining workarounds. Climb the determinism pyramid:
-1. Redesign the API, directory boundary, or data model so the mistake is impossible.
-2. Enforce the invariant in strict types.
-3. Encode it as a lint/static check whose error message names the root-cause fix, and prove it with a canary.
-4. Add a test, property test, verification step (updating the feature map/CLI), or formal spec if behavior/state is subtle.
-5. Add prose here only when the rule requires pure judgment and no check can hold it.
+Climb the determinism pyramid. Make the mistake impossible in the API or types first.
+Otherwise add a lint rule or regression test. Show it failing on the old behavior and passing on the fix.
 {END}"""
 
 
@@ -93,6 +102,8 @@ class Entry:
         if self.canary:
             rule["canary"] = dict(zip(("path", "content", "expect"), self.canary))
         entry: dict[str, object] = {"id": self.id, "tier": self.tier, "run": self.run, "rules": [rule]}
+        if self.id == "eslint":
+            entry["fail_on"] = "warning"
         if self.fix:
             entry["fix"] = self.fix
         if self.platform != "any":
@@ -117,6 +128,7 @@ class InitOptions:
     with_configs: bool
     harness: str
     no_ci: bool
+    github: bool
     no_hooks: bool
 
 
@@ -144,7 +156,7 @@ def universal() -> Stack:
                 "baseline-ratchet",
                 "lint",
                 "commit",
-                "Baseline debt files and suppressions never grow.",
+                "Configured baseline counts stay within their approved limits.",
                 "scripts/checks/baseline-ratchet",
                 canary=(
                     ".checks-baselines.canary.json",
@@ -152,7 +164,7 @@ def universal() -> Stack:
                     "exceeded max",
                 ),
             ),
-            Entry("secrets", "security", "commit", "Commits carry no credentials or keys.", "scripts/checks/secrets"),
+            Entry("secrets", "security", "commit", "The secret scanner found no exposed credentials.", "scripts/checks/secrets"),
             Entry(
                 "shellcheck",
                 "lint",
@@ -208,7 +220,7 @@ def node(root: Path) -> Stack | None:
             "tsc",
             "types",
             "commit",
-            "TypeScript compiles under strict settings.",
+            "The configured TypeScript checks pass.",
             f"{x} tsc --noEmit",
             canary=(ts, 'export const canary: number = "not a number";\n', "TS2322"),
         ),
@@ -216,8 +228,8 @@ def node(root: Path) -> Stack | None:
             "eslint",
             "lint",
             "commit",
-            "ESLint passes with type-aware rules and no errors.",
-            f"{x} eslint . -f json",
+            "ESLint reports no errors or warnings.",
+            f"{x} eslint . --max-warnings 0 -f json",
             fix=f"{x} eslint . --fix",
             canary=(ts, "export function canary(): void {\n  debugger;\n}\n", "no-debugger"),
         ),
@@ -226,15 +238,15 @@ def node(root: Path) -> Stack | None:
             "format",
             "commit",
             "Files match Prettier formatting.",
-            f"{x} prettier --check .",
-            fix=f"{x} prettier --write .",
+            f'{x} prettier --check "**/*.{{js,jsx,ts,tsx,mjs,cjs,css}}" --ignore-unknown',
+            fix=f'{x} prettier --write "**/*.{{js,jsx,ts,tsx,mjs,cjs,css}}" --ignore-unknown',
             canary=(ts, "export const canary   =   1\n", "__canary__"),
         ),
         Entry(
             "knip",
             "lint",
             "push",
-            "No unused files, exports or dependencies.",
+            "Knip finds no unused files, exports or dependencies.",
             f"{x} knip",
             canary=(ts, "export const canary = 1;\n", "__canary__"),
         ),
@@ -251,6 +263,9 @@ def node(root: Path) -> Stack | None:
             ),
         ),
     ]
+    scripts = cast("dict[str, str]", json.loads(pkg_path.read_text()).get("scripts", {}))
+    if "build" in scripts:
+        checks.append(Entry("build", "build", "ci", "The production build completes.", f"{pm} run build"))
     version = next(
         (f"node-version-file: {n}" for n in (".nvmrc", ".node-version") if (root / n).is_file()),
         "node-version: lts/*",
@@ -279,7 +294,7 @@ def python(root: Path) -> Stack | None:
             "lint",
             "commit",
             "Ruff lint passes without errors or security findings.",
-            "uv run ruff check --output-format json .",
+            "uv run --quiet ruff check --output-format json .",
             fix="uv run ruff check --fix .",
             canary=("__canary__.py", "import os\n", "F401"),
         ),
@@ -300,6 +315,9 @@ def python(root: Path) -> Stack | None:
             "uv run basedpyright",
             canary=("__canary__.py", 'canary: int = "not a number"\n', "__canary__.py"),
         ),
+        Entry("python-health", "lint", "commit", "No unused private helpers, unreachable statements or empty tests.",
+              "scripts/checks/python-health",
+              canary=("__health_probe__.py", "def _unused_probe():\n    return 42\n", "Unused private definition _unused_probe")),
         Entry(
             "pytest",
             "test",
@@ -332,7 +350,13 @@ def swift(root: Path) -> Stack | None:
     ]
     notes: list[str] = []
     if package:
-        checks.append(Entry("swift-test", "test", "push", "Swift package tests pass.", "swift test", platform="macos"))
+        target = next((d for d in sorted((root / "Tests").glob("*")) if d.is_dir()), root / "Tests")
+        checks.append(Entry(
+            "swift-test", "test", "push", "Swift package tests pass.", "swift test", platform="macos",
+            canary=((target.relative_to(root) / "AgentReadyCanary.swift").as_posix(),
+                    'import XCTest\nfinal class AgentReadyCanary: XCTestCase {\n'
+                    '    func testCanary() { XCTFail("Agent Ready canary detected") }\n}\n', "Agent Ready canary detected"),
+        ))
     else:
         notes.append("Xcode project found: add an xcodebuild test check for the main scheme (platform macos, tier ci)")
     return Stack(
@@ -355,7 +379,7 @@ def go(root: Path) -> Stack | None:
             "Go files match gofmt formatting.",
             'out=$(gofmt -l .); test -z "$out" || { printf "%s\\n" "$out"; exit 1; }',
             fix="gofmt -w .",
-            canary=("agent_ready_canary/__canary__.go", "package canary\nfunc canary(){}\n", "__canary__.go"),
+            canary=("agent_ready_canary/canary.go", "package canary\nfunc canary(){}\n", "canary.go"),
         ),
         Entry(
             "golangci-lint",
@@ -363,7 +387,7 @@ def go(root: Path) -> Stack | None:
             "commit",
             "golangci-lint passes without issues.",
             "golangci-lint run",
-            canary=("agent_ready_canary/__canary__.go", "package canary\n\nfunc __canaryUnused() {}\n", "__canaryUnused"),
+            canary=("agent_ready_canary/canary.go", "package canary\n\nfunc __canaryUnused() {}\n", "__canaryUnused"),
         ),
         Entry(
             "go-test",
@@ -372,7 +396,7 @@ def go(root: Path) -> Stack | None:
             "Go tests pass with the race detector.",
             "go test -race ./...",
             canary=(
-                "agent_ready_canary/__canary___test.go",
+                "agent_ready_canary/canary_test.go",
                 'package canary\n\nimport "testing"\n\nfunc TestCanary(t *testing.T) { t.Fatal("c") }\n',
                 "TestCanary",
             ),
@@ -460,7 +484,66 @@ def rust(root: Path) -> Stack | None:
     return Stack("rust", checks, steps, ["cargo"], notes=notes)
 
 
-DETECTORS = {"node": node, "python": python, "swift": swift, "go": go, "rust": rust}
+def jvm(root: Path) -> Stack | None:
+    maven = (root / "pom.xml").is_file()
+    kotlin = (root / "build.gradle.kts").is_file() or (root / "src/test/kotlin").is_dir()
+    if not maven and not any((root / name).is_file() for name in ("build.gradle", "build.gradle.kts")):
+        return None
+    if maven:
+        build = "./mvnw" if (root / "mvnw").is_file() else "mvn"
+        command = f"{build} -B -DfailIfNoTests=true verify"
+    else:
+        build = "./gradlew" if (root / "gradlew").is_file() else "gradle"
+        command = f"{build} --no-daemon check --warning-mode=fail"
+    java = ("src/test/java/AgentReadyTest.java",
+            'import org.junit.jupiter.api.Test;\nclass AgentReadyTest { @Test void probe() { throw new AssertionError(); } }\n')
+    kt = ("src/test/kotlin/AgentReadyTest.kt",
+          'import org.junit.jupiter.api.Test\nclass AgentReadyTest { @Test fun probe() { throw AssertionError() } }\n')
+    path, code = kt if kotlin else java
+    check = Entry("jvm-test", "test", "push", "JVM verification and tests pass.", command,
+                  canary=(path, code, "AgentReadyTest"))
+    return Stack("jvm", [check], dependabot=["maven" if maven else "gradle"],
+                 notes=["JVM starter assumes JUnit 5. Match the source set and configure the project's JDK in CI."])
+
+
+def ruby(root: Path) -> Stack | None:
+    if not (root / "Gemfile").is_file():
+        return None
+    return Stack("ruby", [
+        Entry("rubocop", "lint", "commit", "Ruby style and lint checks pass.", "bundle exec rubocop",
+              canary=("agent_ready_canary.rb", "x=1\n", "agent_ready_canary.rb")),
+        Entry("rspec", "test", "push", "RSpec examples pass.", "bundle exec rspec --fail-if-no-examples",
+              canary=("spec/agent_ready_spec.rb", "RSpec.describe 'probe' do\n  it { raise 'probe caught' }\nend\n",
+                      "probe caught")),
+    ], ["      - run: bundle install\n"], ["bundler"])
+
+
+def cmake(root: Path) -> Stack | None:
+    if not (root / "CMakeLists.txt").is_file():
+        return None
+    command = ('set -e; dir=$(mktemp -d); trap \'rm -rf "$dir"\' EXIT; '
+               'cmake -S . -B "$dir" -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DBUILD_TESTING=ON '
+               '&& cmake --build "$dir" && ctest --test-dir "$dir" --output-on-failure --no-tests=error')
+    return Stack("cmake", [Entry("ctest", "test", "push", "CMake builds without warnings and CTest passes.", command)],
+                 notes=["Give ctest a targeted mutation for a real compiled behavior in .agent-ready.json."])
+
+
+def elixir(root: Path) -> Stack | None:
+    if not (root / "mix.exs").is_file():
+        return None
+    return Stack("elixir", [
+        Entry("mix-format", "format", "commit", "Elixir files are formatted.", "mix format --check-formatted",
+              canary=("lib/agent_ready_canary.ex", "x=1\n", "agent_ready_canary.ex")),
+        Entry("mix-test", "test", "push", "ExUnit tests and compilation pass.", "mix test --warnings-as-errors",
+              canary=("test/agent_ready_test.exs",
+                      'defmodule AgentReadyTest do\n  use ExUnit.Case\n  test "probe", do: flunk()\nend\n',
+                      "AgentReadyTest")),
+    ], ["      - run: mix deps.get\n"], ["mix"],
+       notes=["Configure the project's Erlang and Elixir versions before mix deps.get."])
+
+
+DETECTORS = {"node": node, "python": python, "swift": swift, "go": go, "rust": rust,
+             "jvm": jvm, "ruby": ruby, "cmake": cmake, "elixir": elixir}
 MANIFESTS = (
     "package.json",
     "pyproject.toml",
@@ -475,12 +558,11 @@ MANIFESTS = (
     "mix.exs",
 )
 OTHER_MANIFEST_HINTS = {
-    "pom.xml": "Maven project detected: add formatting, static analysis (SpotBugs/ErrorProne), and `mvn test` to checks.json",
-    "build.gradle": "Gradle project detected: add Spotless/Checkstyle/ErrorProne and `./gradlew test` to checks.json",
-    "build.gradle.kts": "Gradle Kotlin project detected: add ktlint/detekt and `./gradlew test` to checks.json",
-    "Gemfile": "Ruby project detected: add `bundle exec rubocop` and `bundle exec rspec` (or minitest) to checks.json",
-    "CMakeLists.txt": "CMake C/C++ project detected: add clang-format, clang-tidy, and ctest checks to checks.json",
-    "mix.exs": "Elixir project detected: add `mix format --check-formatted`, `mix credo --strict`, and `mix test` to checks.json",
+    "pom.xml": "Maven project detected. Merge the compiler plugin fragment into the Maven build.",
+    "build.gradle": "Gradle project detected. Configure the compiler and JUnit in the project build.",
+    "build.gradle.kts": "Gradle Kotlin project detected. Apply agent-ready.gradle.kts and enable Kotlin warnings as errors.",
+    "Gemfile": "Ruby starter requires Bundler, RuboCop and RSpec.",
+    "CMakeLists.txt": "Use CMake 3.24+ and configure clang-tidy for the project's compiler.",
 }
 PRUNE = {"node_modules", "vendor", "third_party", ".build", ".venv", "dist", "build", ".git", "target"}
 
@@ -526,7 +608,7 @@ def default_branch(root: Path) -> str:
 
 def latest_pin(repo: str, offline: bool) -> str:
     if offline:
-        return f"{repo}@main"
+        return f"{repo}@{PINS[repo]}"
     try:
         proc = subprocess.run(
             ["git", "ls-remote", "--tags", f"https://github.com/{repo}"],
@@ -536,11 +618,11 @@ def latest_pin(repo: str, offline: bool) -> str:
             timeout=30,
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
-        print(f"  warning: could not resolve {repo} ({exc}); falling back to {repo}@main", file=sys.stderr)
-        return f"{repo}@main"
+        print(f"  warning: could not resolve {repo} ({exc}); using bundled pin for {repo}", file=sys.stderr)
+        return f"{repo}@{PINS[repo]}"
     if proc.returncode != 0:
-        print(f"  warning: git ls-remote failed for {repo}; falling back to {repo}@main", file=sys.stderr)
-        return f"{repo}@main"
+        print(f"  warning: git ls-remote failed for {repo}; using bundled pin for {repo}", file=sys.stderr)
+        return f"{repo}@{PINS[repo]}"
     tags: dict[int, str] = {}
     for line in proc.stdout.splitlines():
         parts = line.split("\t")
@@ -551,7 +633,7 @@ def latest_pin(repo: str, offline: bool) -> str:
         if match and (match.group(2) or int(match.group(1)) not in tags):
             tags[int(match.group(1))] = sha
     if not tags:
-        return f"{repo}@main"
+        return f"{repo}@{PINS[repo]}"
     major = max(tags)
     return f"{repo}@{tags[major]} # v{major}"
 
@@ -572,10 +654,21 @@ def render_workflow_template(stacks: list[Stack], branch: str = "main") -> str:
         '          sudo tar -xzf "$tmp/gitleaks_${VERSION}_linux_x64.tar.gz" -C /usr/local/bin gitleaks\n'
     )
     run = (
-        "      - name: Run checks\n"
-        "        run: scripts/check ci{flags}\n"
+        "      - name: Verify approved protections, tests and canaries\n"
         "        env:\n"
-        "          CHECK_BASE: ${{{{ github.event_name == 'push' && github.event.before || '' }}}}\n"
+        "          BASE: ${{{{ github.event.pull_request.base.sha || github.event.before || '' }}}}\n"
+        "          REVIEWED: ${{{{ vars.AGENT_READY_REVIEWED_SHA }}}}\n"
+        "        run: |\n"
+        "          set -eu\n"
+        '          if [ -z "$BASE" ]; then BASE=$(git rev-parse HEAD^); fi\n'
+        '          git cat-file -e "$BASE^{{commit}}"\n'
+        '          if git cat-file -e "$BASE:scripts/gate" 2>/dev/null; then\n'
+        '            git show "$BASE:scripts/gate" > "$RUNNER_TEMP/approved-gate"\n'
+        '            python3 -I "$RUNNER_TEMP/approved-gate" --base "$BASE" --reviewed-sha "$REVIEWED"{flags}\n'
+        "          else\n"
+        '            echo "::warning::Initial setup requires separate owner review."\n'
+        '            CHECK_BASE="$BASE" python3 -I scripts/gate --setup{flags}\n'
+        "          fi\n"
         "      - uses: {{actions/upload-artifact}}\n"
         "        if: always()\n"
         "        with:\n"
@@ -591,6 +684,7 @@ def render_workflow_template(stacks: list[Stack], branch: str = "main") -> str:
         "          fetch-depth: 0\n"
         "          persist-credentials: false\n"
     )
+    macos = "".join(step for s in stacks for step in s.macos_steps)
     text = (
         "name: checks\n\n"
         f"on:\n  pull_request:\n  push:\n    branches: [{branch}]\n  workflow_dispatch:\n\n"
@@ -601,9 +695,8 @@ def render_workflow_template(stacks: list[Stack], branch: str = "main") -> str:
         + "      - uses: {astral-sh/setup-uv}\n        with:\n          enable-cache: true\n"
         + linux_steps
         + gitleaks
-        + run.format(flags="", suffix="")
+        + run.format(flags=" --split-macos" if macos else "", suffix="")
     )
-    macos = "".join(step for s in stacks for step in s.macos_steps)
     if macos:
         job = run.format(flags=" --platform-only", suffix="-macos")
         text += "\n  checks-macos:\n    runs-on: macos-latest\n" + head + macos + job
@@ -650,7 +743,7 @@ def copy_kit(
     include_claude: bool = True,
     include_cursor: bool = True,
 ) -> list[str]:
-    written: list[str] = []
+    files: list[tuple[Path, Path]] = []
     for source in sorted(p for p in KIT.rglob("*") if p.is_file()):
         rel = source.relative_to(KIT)
         top = rel.parts[0]
@@ -658,9 +751,16 @@ def copy_kit(
             top == ".cursor" and not include_cursor
         ):
             continue
+        target = root / rel
+        if target.is_symlink() or any(parent.is_symlink() for parent in target.parents if root in parent.parents):
+            raise ValueError(f"refusing symbolic link at {rel}")
+        if (target.exists() and target.read_bytes() != source.read_bytes()
+                and hashlib.sha256(target.read_bytes()).hexdigest() not in (LEGACY.get(str(rel)), PREVIOUS.get(str(rel)))):
+            raise ValueError(f"existing custom file at {rel}. Preserve and integrate it before installing")
+        files.append((source, rel))
+    for source, rel in files:
         copy_with_mode(source, root / rel, rel)
-        written.append(str(rel))
-    return written
+    return [str(rel) for _, rel in files]
 
 
 HookEntry = dict[str, object]
@@ -750,6 +850,40 @@ def ensure_claude_md(root: Path) -> None:
         print("  note: CLAUDE.md does not import AGENTS.md; add `@AGENTS.md` so Claude Code loads the checks block")
 
 
+def native_hooks(root: Path, harness: str) -> None:
+    settings = root / f".{harness}/hooks.json"
+    directory = root / "scripts/agent-hooks"
+    for path in (directory, settings):
+        if path.is_symlink() or any(parent.is_symlink() for parent in path.parents if root in parent.parents):
+            raise ValueError(f"Review symbolic link at {path}")
+    for name in ("guard-git", "turn", "adapter"):
+        target = directory / name
+        src = ROOT / "bin/adapter" if name == "adapter" else KIT / ".claude/hooks" / name
+        if target.is_symlink() or (target.exists() and target.read_bytes() != src.read_bytes()):
+            raise ValueError(f"Review customized hook at {target} before installing")
+        copy_with_mode(src, target, target.relative_to(root))
+    data: HookEntry = json.loads(settings.read_text()) if settings.exists() else {}
+    hooks = cast("dict[str, list[HookEntry]]", data.setdefault("hooks", {}))
+    if harness == "cursor":
+        if data.setdefault("version", 1) != 1:
+            raise ValueError("Unsupported Cursor hooks version")
+        for event, action in (("beforeShellExecution", "guard"), ("beforeSubmitPrompt", "start"), ("stop", "stop")):
+            entries = hooks.setdefault(event, [])
+            command = f"./scripts/agent-hooks/adapter cursor {action}"
+            if not any(entry.get("command") == command for entry in entries):
+                entries.append({"command": command})
+    else:
+        for event, action in (("PreToolUse", "guard"), ("UserPromptSubmit", "start"), ("Stop", "stop")):
+            entries = hooks.setdefault(event, [])
+            command = f'"$(git rev-parse --show-toplevel)/scripts/agent-hooks/adapter" codex {action}'
+            if command not in hook_commands(entries):
+                extra = {"matcher": "Bash"} if action == "guard" else {}
+                entries.append({**extra, "hooks": [{"type": "command", "command": command, "timeout": 300}]})
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+    print(f"  configured {settings.relative_to(root)}. Review and trust these hooks in {harness}.")
+
+
 def configure_harness(root: Path, include_claude: bool, include_cursor: bool, include_agents: bool) -> None:
     if include_claude:
         print(f"  {'merged' if merge_settings(root) else 'kept'} .claude/settings.json hooks")
@@ -770,8 +904,12 @@ def copy_init_configs(root: Path, stacks: list[Stack]) -> None:
         preset = STACK_TO_PRESET.get(stack.name)
         if not preset:
             continue
-        for status, rel in copy_tree_pieces(PRESETS / preset, root):
-            print(f"  {status} {rel}")
+        for src in sorted(p for p in (PRESETS / preset).rglob("*") if p.is_file()):
+            rel = src.relative_to(PRESETS / preset)
+            if preset == "ts" and rel.name == "eslint.config.js" and any(root.glob("eslint.config.*")):
+                print("  kept existing ESLint configuration")
+                continue
+            print(f"  {copy_editable_file(src, root / rel, rel)} {rel}")
         if preset == "python" and (root / "pyproject.toml").is_file() and (root / "pyproject.checks.toml").is_file():
             print("  note: merge [tool.ruff] and [tool.basedpyright] from pyproject.checks.toml into pyproject.toml")
 
@@ -827,7 +965,56 @@ def detect_stacks(root: Path, forced: tuple[str, ...]) -> list[Stack] | None:
             return None
         if found:
             stacks.append(found)
+    if any(stack.name in ("node", "python") for stack in stacks):
+        stacks[0].checks.append(boundary_entry(python_only=not (root / "package.json").is_file()))
     return stacks
+
+
+def boundary_entry(*, python_only: bool = False) -> Entry:
+    probe = ("src/agent_ready_boundary_probe.py", "import pytest\n") if python_only else (
+        "src/agent_ready_boundary_probe.js", 'import "vitest";\n')
+    return Entry("boundary", "boundary", "commit", "Application code stays independent of tests and server internals.",
+                 "scripts/checks/boundary",
+                 canary=(probe[0], probe[1], "forbidden import"))
+
+
+def github_remote(root: Path) -> bool:
+    remote = subprocess.run(["git", "remote", "get-url", "origin"], cwd=root, capture_output=True, text=True, check=False)
+    return bool(re.search(r"(?:^|[@/])github\.com[:/]", remote.stdout, re.IGNORECASE))
+
+
+def install_files(root: Path, opts: InitOptions) -> bool:
+    include_hooks = not opts.no_hooks
+    if include_hooks:
+        existing = subprocess.run(["git", "config", "--get", "core.hooksPath"], cwd=root,
+                                  capture_output=True, text=True, check=False).stdout.strip()
+        directory = subprocess.run(["git", "rev-parse", "--git-path", "hooks"], cwd=root,
+                                   capture_output=True, text=True, check=True).stdout.strip()
+        hooks = root / directory
+        if existing != ".githooks" and (existing or any((hooks / n).exists() for n in ("pre-commit", "pre-push"))):
+            print("  note: kept existing git hooks. Integrate scripts/check and scripts/gate with the current manager.")
+            include_hooks = False
+    claude = opts.harness in ("auto", "all", "claude")
+    cursor = opts.harness in ("all", "cursor") or (opts.harness == "auto" and (root / ".cursor").is_dir())
+    for path in copy_kit(root, include_hooks, claude, cursor):
+        print(f"  wrote {path}")
+    if cursor:
+        native_hooks(root, "cursor")
+    if opts.harness in ("all", "codex") or (opts.harness == "auto" and (root / ".codex").is_dir()):
+        native_hooks(root, "codex")
+    configure_harness(root, claude, cursor, opts.harness != "none")
+    return include_hooks
+
+
+def discovery_rules(checks: list[Entry]) -> list[dict[str, object]]:
+    commands = {
+        "pytest": (["uv", "run", "pytest", "--collect-only", "--verbosity=-1", "--color=no"], r"^(.+::.+)$"),
+        "go-test": (["go", "test", "-list", "^Test", "./..."], r"^(Test\w+)$"),
+        "cargo-test": (["cargo", "test", "--workspace", "--", "--list"], r"^(.+): test$"),
+    }
+    if any(c.id == "test" and c.canary and "vitest" in c.canary[1] for c in checks):
+        commands["test"] = (["node_modules/.bin/vitest", "list"], r"^(.+ > .+)$")
+    return [{"check": c.id, "run": commands[c.id][0], "pattern": commands[c.id][1]} for c in checks if c.id in commands]
 
 
 def init(root: Path, opts: InitOptions) -> int:
@@ -838,13 +1025,26 @@ def init(root: Path, opts: InitOptions) -> int:
     if stacks is None:
         return 2
     print("stacks: " + (", ".join(s.name for s in stacks[1:]) or "none detected"))
-    include_hooks = not opts.no_hooks
-    include_claude = opts.harness in ("auto", "all", "claude")
-    include_cursor = opts.harness in ("all", "cursor") or (opts.harness == "auto" and (root / ".cursor").is_dir())
-    include_agents = opts.harness != "none"
-    for path in copy_kit(root, include_hooks=include_hooks, include_claude=include_claude, include_cursor=include_cursor):
-        print(f"  wrote {path}")
-    suggested = [c for s in stacks for c in s.checks]
+    for rel in ("AGENTS.md", "CLAUDE.md", ".claude/settings.json", ".github/workflows", ".github/dependabot.yml",
+                ".agent-ready.json", ".checks-boundaries.json", "checks.json"):
+        path = root / rel
+        if path.is_symlink() or any(parent.is_symlink() for parent in path.parents if root in parent.parents):
+            raise ValueError(f"Review symbolic link at {rel} before installing")
+    include_hooks = install_files(root, opts)
+    github = not opts.no_ci and (opts.github or github_remote(root))
+    suggested = [c for s in stacks for c in s.checks if github or c.id != "actionlint" or (root / ".github/workflows").is_dir()]
+    if any(c.id == "boundary" for c in suggested):
+        boundary = Path(".checks-boundaries.json")
+        copy_editable_file(PRESETS / "universal" / boundary, root / boundary, boundary)
+    exceptions = {"secrets": "The scanner checks staged changes and commit history, not untracked probes."}
+    if any(c.id == "build" for c in suggested):
+        exceptions["build"] = "Builds must succeed. Supply a project-specific build challenge when available."
+    policy: dict[str, object] = {
+        "auto_mutations": [], "discovery": [] if (root / "checks.json").exists() else discovery_rules(suggested),
+        "protect": [], "review": [], "tests": [], "coverage": {}, "mutations": [], "journeys": [],
+        "exceptions": exceptions,
+    }
+    write_text_file(root / ".agent-ready.json", json.dumps(policy, indent=2) + "\n")
     registry = root / "checks.json"
     if registry.is_file():
         entries = cast("dict[str, list[dict[str, object]]]", json.loads(registry.read_text())).get("checks", [])
@@ -856,13 +1056,15 @@ def init(root: Path, opts: InitOptions) -> int:
         print(f"  created checks.json with {len(suggested)} checks")
     if opts.with_configs:
         copy_init_configs(root, stacks)
-    if not opts.no_ci:
+    if github:
         write_ci(root, stacks, opts.offline)
-    configure_harness(root, include_claude, include_cursor, include_agents)
+    else:
+        print("  Local verification. No GitHub configuration written.")
     if include_hooks:
         subprocess.run(["git", "config", "core.hooksPath", ".githooks"], cwd=root, check=True)
         print("  set core.hooksPath to .githooks")
     emit_notes(root, stacks, include_hooks)
+    print("Installed. Checks have not run yet. Run agent-ready doctor, configure the project, then verify with gate --setup.")
     return 0
 
 
@@ -889,7 +1091,7 @@ def _add_universal_or_boundary(root: Path, piece: str, force: bool) -> None:
         b_src = PRESETS / "universal" / b_rel
         if b_src.is_file():
             print(f"  {copy_editable_file(b_src, root / b_rel, b_rel, force)} {b_rel}")
-        entry = Entry("boundary", "boundary", "commit", "Module and import boundaries hold.", "scripts/checks/boundary")
+        entry = boundary_entry()
         register_check_entry(root, entry)
         return
     universal_map = {entry.id: entry for entry in universal().checks}
@@ -922,6 +1124,8 @@ def _add_template(root: Path, name: str, force: bool) -> None:
 
 
 def _add_harness_or_hooks(root: Path, piece: str, force: bool) -> None:
+    if piece in {"harness:codex", "harness:cursor"}:
+        native_hooks(root, piece.split(":")[1])
     if piece == "harness:claude":
         for src in sorted(p for p in (KIT / ".claude").rglob("*") if p.is_file()):
             rel = src.relative_to(KIT)
@@ -933,7 +1137,7 @@ def _add_harness_or_hooks(root: Path, piece: str, force: bool) -> None:
         rel = Path(".cursor") / "rules" / "agent-ready.mdc"
         print(f"  {copy_editable_file(KIT / rel, root / rel, rel, force)} {rel}")
         print(f"  {upsert_agents(root)} AGENTS.md checks block")
-    elif piece == "harness:agents":
+    elif piece in {"harness:agents", "harness:codex"}:
         print(f"  {upsert_agents(root)} AGENTS.md checks block")
     elif piece == "hooks:git":
         for src in sorted(p for p in (KIT / ".githooks").rglob("*") if p.is_file()):
@@ -989,6 +1193,7 @@ def list_catalog() -> int:
         (
             "Stack presets",
             [
+                *((f"preset:{name}", f"{name} starter configuration") for name in EXTRA),
                 ("preset:ts", "TypeScript/ESLint/Prettier/Knip starter configs"),
                 ("preset:python", "Ruff and basedpyright starter config (pyproject.checks.toml)"),
                 ("preset:go", "Strict .golangci.yml preset"),
@@ -1008,7 +1213,8 @@ def list_catalog() -> int:
             "Harnesses",
             [
                 ("harness:claude", "AGENTS.md + CLAUDE.md + .claude/hooks/ + .claude/settings.json"),
-                ("harness:cursor", "AGENTS.md + .cursor/rules/agent-ready.mdc"),
+                ("harness:cursor", "AGENTS.md, Cursor rule and native hooks"),
+                ("harness:codex", "AGENTS.md and Codex project hooks"),
                 ("harness:agents", "AGENTS.md checks block only"),
             ],
         ),
@@ -1115,12 +1321,127 @@ def doctor(root: Path) -> int:
     print(f"[{'ok' if claude_ok else 'warn'}] .claude/ {'configured' if claude_ok else 'not configured'}")
     cursor_ok = (root / ".cursor" / "rules").is_dir() and any((root / ".cursor" / "rules").iterdir())
     print(f"[{'ok' if cursor_ok else 'warn'}] .cursor/rules/ {'present' if cursor_ok else 'not configured'}")
+    if not (root / "scripts/gate").is_file():
+        print("[fail] scripts/gate missing. Rerun init.")
+        failures += 1
+    if not failures:
+        failures += subprocess.run([sys.executable, "-I", str(KIT / "scripts/gate"), "--audit"], cwd=root,
+                                   check=False).returncode
     return 1 if failures else 0
+
+
+def approve(commit: str) -> int:
+    head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], text=True, capture_output=True, check=True).stdout.strip()
+    if commit != head:
+        raise ValueError("Supply the full reviewed commit ID at HEAD. No approval was recorded.")
+    ref = "refs/agent-ready/approved"
+    old = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], capture_output=True, text=True, check=False)
+    subprocess.run([sys.executable, "-I", str(KIT / "scripts/gate"), "--setup"], check=True)
+    subprocess.run(["git", "update-ref", "--create-reflog", "-m", "Owner approval", ref, head, old.stdout.strip()], check=True)
+    print(f"Local approval recorded for {head}. The next gate will use this base.")
+    return 0
+
+
+def ruleset(contexts: list[str], app: int) -> dict[str, object]:
+    return {
+        "name": "Agent Ready", "target": "branch", "enforcement": "active",
+        "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+        "rules": [
+            {"type": "non_fast_forward"},
+            {"type": "deletion"},
+            {"type": "pull_request", "parameters": {
+                "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": True,
+                "require_code_owner_review": False, "require_last_push_approval": False,
+                "required_review_thread_resolution": True,
+            }},
+            {"type": "required_status_checks", "parameters": {
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": [{"context": name, "integration_id": app} for name in contexts],
+            }},
+        ],
+    }
+
+
+def github_api(path: str, payload: dict[str, object] | None = None) -> object:
+    cmd = ["gh", "api", "--hostname", "github.com", path]
+    if payload:
+        cmd.extend(["--method", "POST", "--input", "-"])
+    raw = subprocess.run(cmd, input=json.dumps(payload) if payload else None, text=True, stdout=subprocess.PIPE, check=True)
+    return json.loads(raw.stdout)
+
+
+def github_rules(repository: str, apply: bool) -> int:
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository) or set(repository.split("/")) & {".", ".."}:
+        raise ValueError("Use a GitHub repository in owner/repository form")
+    endpoint = f"repos/{repository}/rulesets"
+    workflow = Path(".github/workflows/checks.yml").read_text()
+    if "approved-gate" not in workflow:
+        raise ValueError("Review and integrate the Agent Ready workflow first")
+    contexts = ["checks", "checks-macos"] if "  checks-macos:" in workflow else ["checks"]
+    policy = ruleset(contexts, GITHUB_ACTIONS_APP)
+    print(json.dumps(policy, indent=2))
+    if not apply:
+        print(f"Preview only for {repository}. Run with --apply after reviewing successful checks on the default branch.")
+        return 0
+    ref = cast("dict[str, str]", github_api(f"repos/{repository}"))["default_branch"]
+    if not re.fullmatch(r"[\w./-]+", ref):
+        raise ValueError("Cannot verify the default branch name")
+    branch = cast("dict[str, dict[str, str]]", github_api(f"repos/{repository}/branches/{quote(ref, safe='')}"))
+    sha = branch["commit"]["sha"]
+    local = subprocess.run(["git", "rev-parse", "HEAD"], check=True, text=True, capture_output=True)
+    committed = subprocess.run(["git", "show", "HEAD:.github/workflows/checks.yml"], check=True, text=True, capture_output=True)
+    if local.stdout.strip() != sha or committed.stdout != workflow:
+        raise ValueError("Run from the reviewed default branch revision after the setup has landed")
+    runs = cast("dict[str, list[dict[str, object]]]", github_api(f"repos/{repository}/commits/{sha}/check-runs?per_page=100"))
+    successful = {r["name"] for r in runs["check_runs"] if r["conclusion"] == "success"
+                  and cast("dict[str, int]", r["app"])["id"] == GITHUB_ACTIONS_APP}
+    if not set(contexts).issubset(successful):
+        raise ValueError("Missing successful GitHub Actions runs on the default branch. No rules were changed.")
+    existing = cast("list[dict[str, object]]", github_api(endpoint + "?per_page=100"))
+    if len(existing) >= 100 or any(r["name"] == policy["name"] for r in existing):
+        raise ValueError("Review existing rulesets manually. No rules were replaced.")
+    created = cast("dict[str, int]", github_api(endpoint, policy))
+    url = endpoint + "/" + str(created["id"])
+    print(f"Created {url}. Verifying configuration.")
+    actual = cast("dict[str, object]", github_api(url))
+    if any(actual.get(k) != policy[k] for k in ("name", "target", "enforcement", "conditions")):
+        raise ValueError(f"Created {url}, but the default branch rule did not verify. Inspect before relying on it.")
+    rules = cast("list[dict[str, object]]", actual["rules"])
+    required = next((r for r in rules if r["type"] == "required_status_checks"), dict[str, object]())
+    params = cast("dict[str, object]", required.get("parameters", {}))
+    checks = cast("list[dict[str, object]]", params.get("required_status_checks", []))
+    verified = {c["context"] for c in checks if c.get("integration_id") == GITHUB_ACTIONS_APP}
+    if not params.get("strict_required_status_checks_policy") or not set(contexts).issubset(verified):
+        raise ValueError(f"Created {url}, but required checks did not verify. Inspect before relying on it.")
+    print(f"Verified required Actions checks on {repository} — {', '.join(contexts)}")
+    return 0
+
+
+def required_workflow(repository: str, commit: str, image: str) -> int:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or not re.fullmatch("[a-f0-9]{40}", commit):
+        raise ValueError("Use a trusted CLI repository (owner/name) and its full commit SHA.")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}", image):
+        raise ValueError("Use a prebuilt public image pinned by sha256 digest.")
+    template = (ROOT / "ci/required.yml").read_text()
+    print(template.replace("TRUSTED_COMMIT", commit).replace("TRUSTED_IMAGE", image)
+          .replace("TRUSTED_REPOSITORY", repository), end="")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-ready", description="Install and compose the agent-ready check kit.")
     sub = parser.add_subparsers(dest="command", required=True)
+    owner = sub.add_parser("approve", help="owner only, recheck and record a reviewed local baseline")
+    owner.add_argument("commit", help="full reviewed commit ID at HEAD")
+    rules = sub.add_parser("github-rules", help="preview an additive GitHub default branch ruleset")
+    rules.add_argument("repository", help="owner/repository")
+    rules.add_argument("--apply", action="store_true", help="create the ruleset after successful Actions runs")
+    hosted = sub.add_parser("required-workflow", help="render an organization-managed GitHub Actions workflow")
+    hosted.add_argument("--repository", required=True)
+    hosted.add_argument("--commit", required=True)
+    hosted.add_argument("--image", required=True)
+    sub.add_parser("sandbox", help="run the gate or a disposable command in offline Docker")
+    sub.add_parser("gate", help="verify a change against an approved commit (run from the target root)")
     sub.add_parser("list", help="list available modular pieces")
 
     init_parser = sub.add_parser("init", help="install or update the kit; safe to rerun")
@@ -1130,7 +1451,9 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser.add_argument("--offline", action="store_true", help="skip resolving action SHAs")
     init_parser.add_argument("--with-configs", action="store_true", help="copy missing starter presets for detected stacks")
     init_parser.add_argument("--harness", choices=HARNESS_CHOICES, default="auto", help="select agent harness integration")
-    init_parser.add_argument("--no-ci", action="store_true", help="skip .github/workflows/checks.yml and dependabot.yml")
+    ci = init_parser.add_mutually_exclusive_group()
+    ci.add_argument("--github", action="store_true", help="generate Actions even without a GitHub origin")
+    ci.add_argument("--no-ci", action="store_true", help="skip .github/workflows/checks.yml and dependabot.yml")
     init_parser.add_argument("--no-hooks", action="store_true", help="skip .githooks and git core.hooksPath")
 
     add_parser = sub.add_parser("add", help="cherry-pick modular pieces into a repo")
@@ -1145,7 +1468,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["sandbox"]:
+        return subprocess.run([sys.executable, "-I", str(ROOT / "bin/sandbox"), *argv[1:]], check=False).returncode
+    if argv[:1] == ["gate"]:
+        return subprocess.run([sys.executable, "-I", str(KIT / "scripts/gate"), *argv[1:]], check=False).returncode
     args = build_parser().parse_args(argv)
+    if args.command == "required-workflow":
+        return required_workflow(args.repository, args.commit, args.image)
+    return dispatch(args)
+
+
+def dispatch(args: argparse.Namespace) -> int:
+    if args.command == "approve":
+        return approve(args.commit)
+    if args.command == "github-rules":
+        return github_rules(args.repository, args.apply)
     if args.command == "list":
         return list_catalog()
     if args.command == "init":
@@ -1155,6 +1492,7 @@ def main(argv: list[str]) -> int:
             with_configs=bool(args.with_configs),
             harness=str(args.harness),
             no_ci=bool(args.no_ci),
+            github=bool(args.github),
             no_hooks=bool(args.no_hooks),
         )
         return init(cast("Path", args.repo).resolve(), opts)
@@ -1164,4 +1502,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"agent-ready: {exc}")

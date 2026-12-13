@@ -1,0 +1,38 @@
+name: Independent Agent Ready
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TRUSTED_REPOSITORY
+          ref: TRUSTED_COMMIT
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: submission
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the proposed merge in isolation
+        working-directory: submission
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          IMAGE: TRUSTED_IMAGE
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -n "$BASE"
+          docker pull "$IMAGE"
+          marker=$(openssl rand -hex 32)
+          echo "::stop-commands::$marker"
+          trap 'echo "::$marker::"' EXIT
+          python3 -I ../tools/bin/sandbox --base "$BASE" --image "$IMAGE"

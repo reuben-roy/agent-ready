@@ -9,8 +9,15 @@ if [ ! -f "docs/feature-map.md" ]; then
   exit 1
 fi
 
-if [ -n "${VERIFY_SMOKE_CMD:-}" ]; then
-  sh -c "$VERIFY_SMOKE_CMD"
+if [ -z "${VERIFY_SMOKE_CMD:-}" ]; then
+  echo "Unverified. Configure VERIFY_SMOKE_CMD to exercise the application and write evidence." >&2
+  exit 2
+fi
+export CHECK_ARTIFACTS_DIR="$ARTIFACTS_DIR"
+sh -ec "$VERIFY_SMOKE_CMD"
+if [ -z "$(find "$ARTIFACTS_DIR" -type f -size +0c ! -name smoke-summary.txt -print -quit)" ]; then
+  echo "Unverified. The driver must write nonempty evidence to CHECK_ARTIFACTS_DIR." >&2
+  exit 2
 fi
 
 cat > "$ARTIFACTS_DIR/smoke-summary.txt" <<EOF

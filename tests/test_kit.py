@@ -141,7 +141,7 @@ class InitTest(unittest.TestCase):
         repo.write("go.mod", "module example.com/app\n\ngo 1.23\n")
         repo.write("Cargo.toml", '[package]\nname = "app"\nversion = "0.1.0"\n')
         repo.write("pom.xml", "<project></project>\n")
-        out = repo.init().stdout
+        out = repo.init("--github").stdout
         self.assertIn("stacks: go, rust", out)
         self.assertIn("Maven project detected", out)
         ids = registry_ids(repo.root)
@@ -156,7 +156,7 @@ class InitTest(unittest.TestCase):
     def test_swift_adds_macos_job(self) -> None:
         repo = Repo(self)
         repo.write("Package.swift", "// swift-tools-version:5.9\n")
-        repo.init()
+        repo.init("--github")
         workflow = (repo.root / ".github" / "workflows" / "checks.yml").read_text()
         self.assertIn("checks-macos", workflow)
         self.assertIn("--platform-only", workflow)
@@ -256,7 +256,7 @@ class RunnerTest(unittest.TestCase):
             {"id": "elsewhere", "layer": "test", "tier": "commit", "rule": "r", "run": "false", "platform": other},
         ])
         out = self.repo.check("commit")
-        self.assertEqual(out.returncode, 0)
+        self.assertEqual(out.returncode, 2)
         self.assertIn("1 skipped", out.stdout)
 
     def test_canary_proves_and_catches_a_toothless_check(self) -> None:
@@ -660,6 +660,12 @@ class AgentHookTest(unittest.TestCase):
 
     def test_guard_blocks_bypasses_and_discards(self) -> None:
         for command in (
+            "agent-ready approve abc",
+            "scripts/gate --reviewed-sha HEAD",
+            "git update-ref refs/agent-ready/approved HEAD",
+            "agent-ready github-rules org/project --apply",
+            "npm publish",
+            "terraform destroy",
             "git commit --no-verify -m x",
             "git commit -nm x",
             "git add . && git commit -n -m x",
@@ -692,6 +698,8 @@ class AgentHookTest(unittest.TestCase):
             "git status",
             "echo git reset --hard",
             "git log -n 5",
+            "agent-ready github-rules org/project",
+            "npm run test",
         ):
             self.assertEqual(self.guard(command), 0, command)
 
@@ -1011,14 +1019,16 @@ class CliTest(unittest.TestCase):
         add_second = sh(initialized.root, str(INIT), "add", *pieces, "--repo", str(initialized.root), "--offline")
         self.assertEqual(add_second.returncode, 0)
         self.assertEqual((initialized.root / "checks.json").read_text(), checks_text)
-        self.assertEqual(sh(initialized.root, str(INIT), "doctor", str(initialized.root)).returncode, 0)
+        audit = sh(initialized.root, str(INIT), "doctor", str(initialized.root))
+        self.assertEqual(audit.returncode, 1)
+        self.assertIn("needs a canary", audit.stdout)
 
     def test_go_bun_master_and_rust_workspace_generation(self) -> None:
         go_repo = Repo(self, branch="master")
         go_repo.write("go.mod", "module example.com/app\n\ngo 1.23\n")
         go_repo.write("bun.lock", "")
         go_repo.write("package.json", "{}")
-        go_repo.init()
+        go_repo.init("--github")
         wf = (go_repo.root / ".github" / "workflows" / "checks.yml").read_text()
         self.assertIn("branches: [master]", wf)
         self.assertIn("oven-sh/setup-bun", wf)
@@ -1052,7 +1062,7 @@ class EndToEndTest(unittest.TestCase):
         repo.write("src/__init__.py", "")
         repo.write("src/app.py", "import sys\n\n\ndef add(a: int, b: int) -> int:\n    return a + b + len(sys.argv) * 0\n")
         repo.write("tests/test_app.py", "from src.app import add\n\n\ndef test_add() -> None:\n    assert add(1, 2) == 3\n")
-        self.assertEqual(repo.init("--with-configs").returncode, 0)
+        self.assertEqual(repo.init("--with-configs", "--github").returncode, 0)
         self.assertEqual(
             sh(repo.root, str(INIT), "add", "boundary", "template:verify", "--repo", str(repo.root), "--offline").returncode,
             0,
@@ -1099,7 +1109,9 @@ class EndToEndTest(unittest.TestCase):
         sh(repo.root, "git", "add", ".")
         sh(repo.root, "git", "commit", "-qm", "e2e", "--no-verify")
 
-        ci_out = repo.check("ci")
+        repo.write("drive.py", "from src.app import add\nassert add(1, 2) == 3\nprint('sum validated')\n")
+        cmd = 'python3 drive.py > "$CHECK_ARTIFACTS_DIR/result.txt"'
+        ci_out = repo.check("ci", env={**ENV, "VERIFY_SMOKE_CMD": cmd})
         self.assertEqual(ci_out.returncode, 0, ci_out.stdout + ci_out.stderr)
         self.assertTrue((repo.root / ".checks" / "report.html").is_file())
         self.assertTrue((repo.root / ".checks" / "artifacts" / "verify-smoke" / "smoke-summary.txt").is_file())

@@ -1,6 +1,13 @@
 # Stack configuration
 
-`agent-ready init` writes the registry entries and CI steps. This file holds what init cannot decide: the tool configs that make each check strict. Ready-to-edit starter configs live in `presets/` (`ts`, `python`, `go`, `rust`, `swift`, `universal`). Run `agent-ready init --with-configs` to copy matching configs during setup, or install one directly with `agent-ready add preset:<stack>` (for example `agent-ready add preset:ts` or `agent-ready add preset:universal`). Install every tool as a pinned dev dependency so local runs and CI use the same version.
+`agent-ready init` writes the registry entries and CI steps. This file holds what init cannot decide: the tool configs that make each check strict. Ready-to-edit starter configs live in `presets/` (`ts`, `python`, `go`, `rust`, `swift`, `jvm`, `ruby`, `cmake`, `elixir`, `universal`). Run `agent-ready init --with-configs` to copy matching configs during setup, or install one directly with `agent-ready add preset:<stack>` (for example `agent-ready add preset:ts` or `agent-ready add preset:universal`). Install every tool as a pinned dev dependency so local runs and CI use the same version.
+
+## Additional build systems
+
+- Maven and Gradle use `preset:jvm`. Prefer the project wrapper. The starter assumes JUnit 5. Confirm the actual Java or Kotlin test source set, JDK and test engine. Merge the Maven compiler fragment or apply the Kotlin DSL script. Enable Kotlin warnings as errors in the project compiler settings.
+- Ruby uses `preset:ruby`. Pin Bundler, RuboCop and RSpec. Substitute the real test task and a matching canary for Minitest projects.
+- CMake uses `preset:cmake`. Use CMake 3.24+ for compiler warnings as errors and configure clang-tidy in the build. CTest runs in a temporary build directory and rejects empty discovery. Supply a targeted mutation of real compiled code for `ctest` before approving setup.
+- Elixir uses `preset:elixir`. Configure OTP, Elixir and Hex before dependency installation in CI. Confirm formatter inputs and ExUnit test paths.
 
 ## TypeScript and JavaScript
 
@@ -10,59 +17,11 @@ Install: `typescript eslint @eslint/js typescript-eslint @eslint-community/eslin
 
 `tsconfig.json` for a library or bundled app. A Node service uses `"module": "NodeNext"`, `"moduleResolution": "NodeNext"` and `"types": ["node"]`.
 
-```json
-{
-  "include": ["src"],
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "lib": ["ES2022", "DOM"],
-    "types": [],
-    "noEmit": true,
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
-    "noImplicitOverride": true,
-    "noFallthroughCasesInSwitch": true,
-    "noPropertyAccessFromIndexSignature": true,
-    "verbatimModuleSyntax": true,
-    "isolatedModules": true,
-    "skipLibCheck": true
-  }
-}
-```
+The [TypeScript preset](../presets/ts/tsconfig.json) enables strict checking, JavaScript checking, unused locals and parameters, return paths and unreachable code detection. Adjust the source roots, framework types and JSX settings. The [ESLint preset](../presets/ts/eslint.config.js) uses typed rules, rejects empty blocks, unreachable code, duplicate imports and accidental promise executor returns. The starter check fails on warnings. Use ESM syntax with a module package or an appropriate config extension.
 
-`eslint.config.js`:
+Set the test script to `vitest run` for Vitest and verify `node_modules/.bin/vitest list` returns the real test names. For other runners replace the test canary and discovery command. For pnpm, set `packageManager` in `package.json`. If a build script exists, the full gate runs it after the initial checks and before runtime verification. Ignore generated build output in Git and exclude it from source analysis.
 
-```js
-import js from "@eslint/js";
-import comments from "@eslint-community/eslint-plugin-eslint-comments/configs";
-import { defineConfig } from "eslint/config";
-import tseslint from "typescript-eslint";
-
-export default defineConfig(
-  { ignores: ["dist", "build", "coverage", ".checks"] },
-  js.configs.recommended,
-  tseslint.configs.strictTypeChecked,
-  comments.recommended,
-  {
-    languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
-    linterOptions: { reportUnusedDisableDirectives: "error" },
-    rules: {
-      "@typescript-eslint/switch-exhaustiveness-check": "error",
-      "@typescript-eslint/ban-ts-comment": ["error", { "ts-expect-error": "allow-with-description" }],
-      "@eslint-community/eslint-comments/require-description": "error",
-      "@eslint-community/eslint-comments/no-unlimited-disable": "error",
-    },
-  },
-  { files: ["**/*.{js,mjs,cjs}"], extends: [tseslint.configs.disableTypeChecked] },
-);
-```
-
-Add `"test": "vitest run"` to `package.json` scripts. For pnpm, set `packageManager` in `package.json` so `pnpm/action-setup` finds the version.
-
-Create `.prettierrc.json` (`{}` is enough). Knip reads it as the sign that `prettier` is used. Give knip its entry points in `knip.json` (`{"entry": ["src/index.ts"], "project": ["src/**/*.ts"]}`) or through `package.json` `main`/`exports`. Add `coverage/` to `.gitignore`.
+Configure the formatter and give it an explicit script such as `"format": "prettier --check src"` so dependency analysis sees its use. Adapt [Knip entry points](../presets/ts/knip.json) for app routes, workers, generated modules and public exports. Confirm an unused file in the real source tree fails. Do not auto-delete flagged files.
 
 Banned APIs: `no-restricted-imports` and `no-restricted-syntax` entries whose `message` names the root-cause replacement (ban high-nuance footguns like `useEffect` in product code and imperative timer workarounds like `setTimeout`/`requestAnimationFrame` outside framework/scheduler modules):
 
@@ -86,7 +45,7 @@ Boundaries (directory-structure-as-context): mirror runtime/trust boundaries dir
 
 Starter config: `presets/python/pyproject.checks.toml` (merge into `pyproject.toml`).
 
-Install: `uv add --dev ruff basedpyright pytest`. Add `import-linter` when there are boundaries.
+Install `uv add --dev ruff basedpyright pytest`. The bundled `python-health` check scans Python syntax trees and flags likely unused top-level private helpers, unreachable statements after a direct exit, empty tests and silent handlers. Decorated helpers are excluded. Shared names and dynamic uses can mislead it. Check findings before removing code. Adapt the starter boundary rules and add `import-linter` for project-specific contracts.
 
 `pyproject.toml`:
 
@@ -185,7 +144,7 @@ Unit tests check examples; add property-based, fuzz, and budget checks on `push`
 
 ## Formal verification and statecharts
 
-See [references/verification.md](references/verification.md) and `templates/formal/` (`agent-ready add template:formal`) for the full runtime and formal verification workflow. When a module has subtle concurrency, retry/idempotency, distributed sync, state machines, or non-trivial algorithmic invariants:
+See [references/verification.md](verification.md) and `templates/formal/` (`agent-ready add template:formal`) for the full runtime and formal verification workflow. When a module has subtle concurrency, retry/idempotency, distributed sync, state machines, or non-trivial algorithmic invariants:
 
 - **TLA+ (`tlc`):** model state machines and multi-step flows (`*.tla` + `*.cfg`), run `tlc` headlessly in `checks.json` (`layer: "formal"`, `tier: "ci"`), and export state-space / counterexample Mermaid `.mmd` diagrams into `$CHECK_ARTIFACTS_DIR`.
 - **Lean 4 (`lake build`):** prove core algorithmic invariants (e.g., layout/virtualization math, parser round-trips, scheduling bounds) with zero `sorry`s.

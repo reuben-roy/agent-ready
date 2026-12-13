@@ -1,5 +1,6 @@
 ---- MODULE Model ----
 EXTENDS Integers
+\* AGENT_READY_EXAMPLE
 
 VARIABLE state
 

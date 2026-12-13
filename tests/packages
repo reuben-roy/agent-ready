@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+ruby -c Formula/agent-ready.rb
+uv build --wheel --out-dir "$tmp"
+UV_TOOL_BIN_DIR="$tmp/bin" UV_TOOL_DIR="$tmp/tools" uv tool install "$tmp"/agent_ready-*.whl
+npm pack --silent --pack-destination "$tmp"
+for kind in npm uv; do
+    dir="$tmp/$kind"
+    git init -q "$dir"
+    if [ "$kind" = npm ]; then
+        (cd "$dir" && npx --yes --offline --package "$tmp"/agent-ready-*.tgz agent-ready init --no-ci --harness all --with-configs)
+    else
+        "$tmp/bin/agent-ready" init "$dir" --no-ci --harness all --with-configs
+    fi
+    test -f "$dir/.checks-md-allowlist"
+    test -x "$dir/.githooks/pre-commit"
+    test -x "$dir/scripts/agent-hooks/adapter"
+    test -x "$dir/scripts/verify-journey"
+    test -x "$dir/scripts/checks/python-health"
+    test -f "$dir/.cursor/hooks.json"
+    test ! -d "$dir/.github"
+done
