@@ -28,3 +28,6 @@ packages = ["agent_ready"]
 "docs" = "agent_ready/docs"
 "SKILL.md" = "agent_ready/SKILL.md"
 "PROMPT.md" = "agent_ready/PROMPT.md"
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/site", "/.cloudflare"]
