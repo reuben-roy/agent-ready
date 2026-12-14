@@ -902,6 +902,18 @@ justify-content:space-between;gap:10px;z-index:20;box-shadow:0 10px 30px rgba(0,
 .cmdbar.show{display:flex}.cmdbar code{font-size:12px;overflow-wrap:anywhere}
 .cmdbar button{border:0;border-radius:6px;background:var(--bg);color:var(--fg);padding:5px 10px;font-size:12px;
 font-weight:600;cursor:pointer}
+.mast,.guide{display:flex;justify-content:space-between;align-items:center;gap:1rem}
+.mast{font-size:14px;margin:0 0 20px;border-bottom:1px solid var(--line);padding:0 0 12px}
+.mast strong{font-size:20px;letter-spacing:-.05em}.mast i{display:inline-block;background:#ff501e;width:8px;
+height:17px;transform:skew(-22deg);margin:0 12px 0 5px;box-shadow:5px 0 var(--fg)}
+.mast span{font-weight:600}.guide{background:#171b28;color:#eef1fe;border-radius:14px;padding:20px 22px;
+align-items:flex-start;margin-bottom:24px;line-height:1.45;font-size:14px;overflow-wrap:anywhere}
+.guide>div{flex:1}.guide p{margin:.55em 0}.guide b{color:#ffab85}
+.is-ui .saved,.live{display:none}.is-ui .live{display:block}
+.title-row h1{font-size:clamp(22px,4vw,34px);letter-spacing:-.045em}.fbtn,.tbtn{padding:7px 10px}
+#rerunBtn{background:var(--fg);color:var(--bg);font-size:14px;padding:10px 15px}
+@media(max-width:650px){.guide{flex-direction:column}.tree{padding-left:25px}.row{flex-wrap:wrap}
+.right{flex-wrap:wrap}.aitem img,.aitem video{max-width:100%}}
 footer{margin-top:32px;color:var(--muted);font-size:12px}
 """
 
@@ -965,8 +977,9 @@ SCRIPT = """
   }
   window.toggleTarget = async function(target, enabled){
     if (window.__AGENT_READY_UI__){
-      await fetch("/api/toggle", {method:"POST", headers:{"Content-Type":"application/json"},
+      const response = await fetch("/api/toggle", {method:"POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({target, enabled})});
+      if (!response.ok) window.alert("Could not update this rule. Reloading saved settings.");
       location.reload();
       return;
     }
@@ -1148,7 +1161,7 @@ def _render_node(result: Result, canaries: dict[str, CanaryRecord], root: Path |
         f'<div class="right">{_severity_badges(findings)}{art_badge}<span class="chip">{c.tier}</span>'
         f'<span class="chip">{dur}</span>'
         f'<label class="toggle" title="Enable or disable check">'
-        f'<input type="checkbox"{checked_attr} data-toggle-target="{cid}"></label>'
+        f'<input type="checkbox" aria-label="Enable {cid}"{checked_attr} data-toggle-target="{cid}"></label>'
         f'</div></summary>'
         f'<div class="body"><div class="subhead">Rules Enforced</div><div class="rlist">{rule_items}</div>'
         f'{findings_block}{art_block}{fix_html}{raw_html}</div></details></div>'
@@ -1162,6 +1175,28 @@ try{
   await mermaid.run({querySelector:".mermaid"});
 }catch{}
 </script>"""
+
+
+def dashboard(root: Path | None, results: list[Result]) -> str:
+    ref = git(root, "rev-parse", "--verify", "--quiet", "refs/agent-ready/approved") if root else ""
+    baseline = f"Owner baseline · {html.escape(ref[:12])}" if ref else "No local owner-approved baseline"
+    advice = ("Run the full gate against this starting point before accepting changes." if ref else
+              "Run gate --setup on a clean commit. Only the owner should approve the starting point.")
+    failed = [r.check.id for r in results if is_red(r.status)]
+    if failed:
+        advice = "Fix " + html.escape(", ".join(failed)) + " and rerun before reviewing the change."
+    elif any(r.status in {"skip", "disabled"} for r in results):
+        advice = "Some checks did not run. Restore disabled checks and review missing evidence."
+    return (
+        '<div class="mast"><strong><i></i> Agent Ready</strong>'
+        '<span class="saved">Saved report</span><span class="uibtn">Live controls</span></div>'
+        '<div class="guide"><div><b>Check results only</b> · This dashboard does not approve code.'
+        f'<p>{baseline}</p>{advice}</div>'
+        '<div class="saved"><b>Preview changes</b><p>Switches prepare a command. Nothing is saved.</p>'
+        'For live controls run <code>scripts/check ci --ui</code>.</div>'
+        '<div class="live"><b>Changes apply immediately</b><p>Switches edit <code>checks.json</code> and rerun checks.</p>'
+        'Changing protections needs separate owner review.</div></div>'
+    )
 
 
 def render_html(
@@ -1187,7 +1222,8 @@ def render_html(
     elif not report.checks or disabled_n or any(r.status == "skip" for r in res_list) or any(not r.enabled for r in report.rows):
         verdict, pill = "Incomplete verification", '<span class="pill warn">unverified</span>'
     else:
-        verdict, pill = f"All {report.checks} checks passed", '<span class="pill pass">green</span>'
+        verdict = "1 check passed" if report.checks == 1 else f"All {report.checks} checks passed"
+        pill = '<span class="pill pass">green</span>'
     if not res_list and report.failed:
         verdict, pill = f"{report.failed} of {report.checks} checks failed", '<span class="pill fail">red</span>'
     nodes = "".join(_render_node(r, can_map, root) for r in res_list)
@@ -1212,6 +1248,7 @@ def render_html(
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         f"<title>Checks · {html.escape(report.repo)}</title><style>{CSS}</style></head>"
         f"<body data-running='{1 if report.running else 0}'><main>"
+        f"{dashboard(root, res_list)}"
         f"<div class='head'><div><div class='title-row'><h1>{verdict}</h1>{pill}</div>"
         f"<div class='meta'>{meta}</div></div>"
         "<button type='button' class='tbtn uibtn' id='rerunBtn'>Rerun checks</button></div>"
@@ -1495,6 +1532,11 @@ def serve_ui(root: Path, args: argparse.Namespace, env: dict[str, str], port: in
 
         def do_POST(self) -> None:
             req_path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+            origin = self.headers.get("Origin")
+            if (self.headers.get_content_type() != "application/json"
+                    or (origin and origin != f"http://127.0.0.1:{server.server_port}")):
+                self._send(403, "application/json", b'{"error":"local JSON requests only"}')
+                return
             if req_path not in ("/api/toggle", "/api/rerun"):
                 self._send(404, "application/json", b'{"error":"not found"}')
                 return

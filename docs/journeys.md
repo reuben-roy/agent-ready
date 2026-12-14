@@ -1,5 +1,17 @@
 # Test a user journey against a state model
 
+## Browser setup
+
+Keep API, HTTP and export checks. Add one real interaction that can fail even with a successful HTTP response. Common web entry points require a browser check in the gate. Explicitly configure nested apps or unusual routes too.
+
+* **Existing suite.** Fresh setup recognizes a package script equal to `playwright test` and runs the project-local Playwright binary with its normal config, tracing enabled and isolated output. Configure the suite's webServer or equivalent, disposable state and assertions. Install local dependencies from the lockfile, then run `node_modules/.bin/playwright install --with-deps chromium`. Install extra engines if the suite uses them. The adapter extracts action names and a screenshot from the traces. The raw archives are temporary. For a custom command, keep it and register your own verify check instead.
+* **Built-in driver.** Before initialization, define `scripts/verify-browser.json` using the example below. Use real selectors, a meaningful action and an observable result. For static exports replace `url` with `"serve": "dist", "path": "checkout/"`. The driver serves the dedicated export on a temporary loopback port. Build it afresh before the check, including when running mutations. For live apps use an isolated server started and stopped by a wrapper. Use `attribute` to read an attribute of the state element instead of its visible text. Install Chromium with `uv run --no-project --with playwright==1.66.0 playwright install --with-deps chromium --only-shell`.
+* **Existing project.** Review `agent-ready add core` for old kits. Once the model or suite is present, run `agent-ready add browser` to append the check and evidence without replacing other entries. This refuses a conflicting browser registration. Fresh workflows include the install command when the suite or model exists before setup. For preserved workflows add the matching install step after dependencies and before verification. Confirm the command works on the runner.
+
+For a custom adapter set `"browser": "CHECK_ID"` in the policy and register two journeys for that verify check. Supply fresh `trace.json` with a list of action names or objects with an `action` field, and `screen.png` or `screen.jpg`. Capture real outcomes. The gate checks interaction metadata and evidence presence. A reviewer still needs to judge the assertions and screenshots. Use disposable data and inspect what is uploaded before enabling CI artifacts.
+
+Add a targeted mutation to break the interaction in source, then run `scripts/check ci` and the full gate. Confirm the expected diagnostic appears and the restored version passes. Keep the model and wrapper protected. A disabled check, missing action, absent screenshot or placeholder suite is insufficient.
+
 Start the real app with disposable test data and a known initial state. The driver does not reset the app between runs. For repeatable checks, use a wrapper that starts the fixture, waits for readiness, runs the journey and stops the fixture on exit. Keep the wrapper and model in protected paths. Record only non-sensitive observations.
 
 For a checkout page with a visible status label, put this model in `scripts/verify-checkout.json`. Set the URL and selectors to the actual app.

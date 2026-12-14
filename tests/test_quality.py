@@ -26,9 +26,47 @@ class Quality(unittest.TestCase):
         policy = json.loads((repo.root / ".agent-ready.json").read_text())
         policy["journeys"] = [{"name": "Can pay", "check": "checkout", "evidence": "receipt.txt"}]
         repo.write(".agent-ready.json", json.dumps(policy))
-        sh(repo.root, str(INIT), "doctor").check_returncode()
+        http = sh(repo.root, str(INIT), "doctor")
+        self.assertNotEqual(http.returncode, 0)
+        self.assertIn("HTTP checks alone", http.stdout)
+        self.assertIn("No local owner-approved baseline", http.stdout)
+        repo.write("scripts/verify-browser.json", json.dumps({
+            "driver": "browser", "serve": "dist", "initial": "cart", "state": "#result",
+            "steps": [{"event": "pay", "click": "button"}], "transitions": {"cart": {"pay": "paid"}},
+        }))
+        sh(repo.root, str(INIT), "add", "browser").check_returncode()
+        policy = json.loads((repo.root / ".agent-ready.json").read_text())
+        self.assertEqual(policy["journeys"][0]["evidence"], "receipt.txt")
+        self.assertIn("browser needs a working canary", sh(repo.root, str(INIT), "doctor").stdout)
+        self.assertNotEqual(sh(repo.root, str(INIT), "add", "browser").returncode, 0)
         repo.write(".checks-boundaries.json", '{"rules":[{"from":["src/**"],"forbid":[false]}]}')
         self.assertNotEqual(repo.check("commit", "--only", "boundary").returncode, 0)
+
+    def test_native_browser_and_upgrade(self) -> None:
+        repo = Repo(self)
+        repo.write("package.json", '{"scripts":{"test":"vitest run","e2e":"playwright test","build":"vite build"}}')
+        repo.write("index.html", "<button>Pay</button>")
+        repo.init("--github").check_returncode()
+        self.assertIn("playwright install --with-deps", (repo.root / ".github/workflows/checks.yml").read_text())
+        data = json.loads((repo.root / "checks.json").read_text())
+        checks = {c["id"]: c for c in data["checks"]}
+        self.assertIn("--suite", checks["browser"]["run"])
+        checks["eslint"]["rules"].extend(checks.pop("boundary")["rules"])
+        build = checks.pop("build")
+        build["id"] = "smoke"
+        checks["smoke"] = build
+        repo.registry(list(checks.values()))
+        policy = (repo.root / ".agent-ready.json").read_text()
+        registry = (repo.root / "checks.json").read_text()
+        sh(repo.root, str(INIT), "add", "core").check_returncode()
+        self.assertEqual(policy, (repo.root / ".agent-ready.json").read_text())
+        self.assertEqual(registry, (repo.root / "checks.json").read_text())
+        output = sh(repo.root, str(INIT), "doctor").stdout
+        self.assertIn("Module boundaries (boundary) — eslint", output)
+        self.assertIn("Production build (build) — smoke", output)
+        repo.write("scripts/gate", "custom")
+        self.assertNotEqual(sh(repo.root, str(INIT), "add", "core").returncode, 0)
+        self.assertEqual((repo.root / "scripts/gate").read_text(), "custom")
 
     def test_journey_only_runs_after_successful_build(self) -> None:
         repo = Repo(self)

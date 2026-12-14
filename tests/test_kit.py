@@ -229,7 +229,10 @@ class RunnerTest(unittest.TestCase):
         out = self.repo.check("commit")
         self.assertIn("commit tier: 1 checks", out.stdout)
         page = (self.repo.root / ".checks" / "report.html").read_text()
-        self.assertIn("All 1 checks passed", page)
+        self.assertIn("1 check passed", page)
+        self.assertIn("No local owner-approved baseline", page)
+        self.assertIn("Saved report", page)
+        self.assertIn("Switches prepare a command", page)
         self.assertIn("src never touches the filesystem.", page)
         self.assertEqual(page.count("canary proven"), 2)
         listed = self.repo.check("--list").stdout
@@ -480,6 +483,15 @@ class RunnerTest(unittest.TestCase):
 
 
 class UiServerTest(unittest.TestCase):
+    def assert_live_controls(self, port: int) -> None:
+        code, ctype, index_body = http_request(port, "GET", "/")
+        self.assertEqual(code, 200)
+        self.assertIn("text/html", ctype)
+        self.assertIn("window.__AGENT_READY_UI__=true", index_body.decode())
+        self.assertIn("Live controls", index_body.decode())
+        self.assertIn("Changes apply immediately", index_body.decode())
+        self.assertEqual(http_request(port, "POST", "/api/toggle")[0], 403)
+
     def test_ui_http_server_endpoints_and_security(self) -> None:
         repo = Repo(self)
         repo.init()
@@ -515,11 +527,7 @@ class UiServerTest(unittest.TestCase):
                     pass
                 time.sleep(0.05)
 
-            code, ctype, index_body = http_request(port, "GET", "/")
-            self.assertEqual(code, 200)
-            self.assertIn("text/html", ctype)
-            self.assertIn("window.__AGENT_READY_UI__=true", index_body.decode())
-
+            self.assert_live_controls(port)
             code, _, state_body = http_request(port, "GET", "/api/state")
             self.assertEqual(code, 200)
             self.assertEqual(json.loads(state_body)["checks"], 1)

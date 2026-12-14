@@ -54,8 +54,8 @@ jobs:
           AGENT_READY_TEST_IMAGE=agent-ready:trial python3 -m unittest discover -s tests -p test_sandbox.py -v
       - name: Exercise Chromium journeys
         run: |
-          uv run --no-project --with playwright playwright install --with-deps chromium --only-shell
-          AGENT_READY_BROWSER=1 uv run --no-project --with playwright python -m unittest discover -s tests -p test_journeys.py -v
+          uv run --no-project --with playwright==1.66.0 playwright install --with-deps chromium --only-shell
+          AGENT_READY_BROWSER=1 uv run --no-project --with playwright==1.66.0 python -m unittest discover -s tests -p test_journeys.py -v
 
   fixtures:
     strategy:

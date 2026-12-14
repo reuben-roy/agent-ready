@@ -134,3 +134,19 @@ test("Slow renderer and unavailable WebGL retain posters and buttons", async ({
   await page.waitForLoadState("networkidle");
   await expect(page.locator("canvas")).toHaveCount(0);
 });
+
+test("First setup film is optional and has English captions", async ({
+  page,
+}) => {
+  await page.goto("/#setup");
+  const film = page.getByLabel("Agent Ready setup walkthrough");
+  await expect(film).toHaveAttribute("controls", "");
+  await expect(film).toHaveAttribute("preload", "none");
+  await expect(film.locator("track")).toHaveAttribute("kind", "captions");
+  await expect(film.locator("track")).toHaveAttribute("srclang", "en");
+  const source = await page.request.get("/first-run.mp4");
+  expect(source.ok()).toBeTruthy();
+  expect((await source.body()).subarray(4, 8).toString()).toBe("ftyp");
+  const cues = await page.request.get("/first-run.vtt");
+  expect(await cues.text()).toContain("WEBVTT");
+});

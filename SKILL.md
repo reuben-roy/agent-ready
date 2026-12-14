@@ -23,6 +23,8 @@ Use the appropriate harness for the current agent, including `--harness codex` o
 
 Read every note. Preserve custom files. When a hook manager already exists, integrate `scripts/check commit --staged` and the pre-push behavior without replacing the manager. Keep CI, build and release jobs in place until equivalent execution has been demonstrated. Retain original policy documentation and owner instructions.
 
+During upgrades compare the installed runner, gate and driver to the trusted kit. If custom files block a full init, use `agent-ready add core` only after reviewing the core diff. Preserve custom scripts, registries, policies and workflows. A missing baseline is an owner action. Never silently reintroduce a rejected formatter or count a build inside a wrapper without proving a failing build stops it.
+
 ## 3. Make protections real
 
 - Read [stack guidance](references/stacks.md). Install pinned dependencies and merge relevant settings into the project's real configs. Select the correct source roots, package manager, test framework and platform. Remove inappropriate starter assumptions before the first approval. Retain every pre-existing protection.
@@ -42,6 +44,8 @@ Use `agent-ready add template:verify` if needed. Configure its driver and replac
 
 Add a targeted `mutations` entry for high-impact logic. The gate runs each deliberate error in a disposable checkout. Only document a genuine canary exception with a specific reason. Surface each exception to the owner. Keep inference-based requirements visible for review.
 
+For every interactive website, retain HTTP and export checks. Identify the most important action with the owner. Reuse real browser tests, or configure `scripts/verify-browser.json` against disposable local data using the [browser setup](docs/journeys.md). Register the check and evidence, provision both local and CI browsers and prove a broken interaction fails for the intended reason before showing recovery. A named HTTP journey cannot substitute for this. Report missing tools, inaccessible UI and absent evidence as unverified.
+
 ## 5. Prove the installation
 
 1. Run `scripts/check --list`, `agent-ready doctor`, `scripts/check ci` and `scripts/check --canary`. Resolve tool or discovery failures. A skipped platform needs a separate run.
@@ -60,5 +64,7 @@ Preview `agent-ready github-rules OWNER/REPO`. Only with explicit owner authoriz
 ## 7. Subsequent changes
 
 Turn new requirements into concrete examples with boundary cases. For bug fixes add a failing regression test and run the gate with `--prove-fix TEST_ID "specific failure text"`. Check the failure matches the reported bug. Explain any case you cannot reproduce. Run any owner-supplied external acceptance test with `--acceptance`. Keep it outside the repository and never alter it to get a pass. If no independent example is available, disclose which requirements have only agent-written tests.
+
+When a gate raises a test investigation, handle it during this task. Compare the approved and proposed expectations with the request and inspect the replay. If the change was accidental, restore only the missing assertions, retain unrelated edits, fix the implementation and add a permanent regression. On the clean repaired commit automatically rerun the original gate with the same trusted base and options plus `--repair-from INCIDENT_SHA TEST_ID "specific assertion failure"`. Confirm the regression rejects the incident and passes after the fix. Repeat if the defect persists. For an unclear or intentional expectation change, stop and show both behaviors and the replay to the owner for a separate decision. Do not change the accepted test, supply a review override or record approval yourself.
 
 Run `agent-ready gate --request "the owner's request"` after committing. Use a trusted `--base` when no local approval exists. Supply repeatable `--scope` globs when the owner has specified the allowed areas. Compare the changed files to the request, review evidence, and report the decision for that exact commit. Explain any surprises or permissions needed. Never substitute a setup run, a partial check or a new self-selected baseline for a failed gate.

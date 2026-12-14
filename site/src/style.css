@@ -678,3 +678,36 @@ html:has(#answer:not([hidden])) #demo .art {
     font-size: 15px;
   }
 }
+
+.walkthrough {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 3vw;
+  padding: clamp(18px, 3vw, 64px);
+  background: #191c28;
+  color: #fafafa;
+  margin-bottom: 3em;
+  align-items: center;
+  border-radius: 16px;
+}
+.walkthrough h3 {
+  font-size: clamp(24px, 3.25vw, 64px);
+  letter-spacing: -0.055em;
+  line-height: 1.03;
+  margin-bottom: 0.65em;
+}
+.walkthrough p {
+  font-size: clamp(16px, 1.25vw, 27px);
+  line-height: 1.5;
+}
+.walkthrough video {
+  width: 100%;
+  aspect-ratio: 16/9;
+  border-radius: 8px;
+}
+@media (max-width: 800px) {
+  .walkthrough {
+    grid-template-columns: 1fr;
+    gap: 1em;
+  }
+}
