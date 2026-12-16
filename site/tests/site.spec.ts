@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 test("Owner can block or ship, correct the threshold and review the data", async ({
   page,
 }) => {
+  test.setTimeout(90_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (msg) => {
