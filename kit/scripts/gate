@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import ast
 import datetime
+import difflib
 import fnmatch
 import html
 import json
@@ -101,6 +102,7 @@ class Decision:
     request: str = ""
     files: list[str] = field(default_factory=list)
     new_expectations: list[str] = field(default_factory=list)
+    investigation: list[str] = field(default_factory=list)
     passed: list[str] = field(default_factory=list)
     blocked: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
@@ -122,13 +124,21 @@ class Decision:
         return "Setup checked" if self.setup else "Verified"
 
     def save(self) -> int:
+        if self.investigation:
+            self.investigation.append(
+                "Agent: investigate the changed expectation against the request. If accidental, restore the approved "
+                "assertion, fix the implementation, add a regression test and rerun the original gate on the clean repair "
+                f"with --repair-from {self.head} TEST_ID EXPECTED_FAILURE. "
+                "If unclear or intentional, stop and show the owner both behaviors. "
+                "Only the owner may change the accepted expectation."
+            )
         self.finished = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
         verdict = self.verdict()
         print(f"\n{verdict} · {self.head[:12]} · {self.request}")
         checked = [f"{name} — {item['status']}" for name, item in self.quality.items()]
         sections = [
             ("Blocked", self.blocked), ("Missing evidence", self.missing), ("Review before accepting", self.review),
-            ("Code quality", checked),
+            ("Test investigation", self.investigation), ("Code quality", checked),
             ("Verified behavior and checks", self.passed), ("Limits", self.notes), ("Changed files", self.files),
         ]
         guidance = {
@@ -158,9 +168,9 @@ class Decision:
             '<title>Agent Ready · Change review</title><style>body{font:17px/1.55 system-ui;background:#f5f6f4;'
             'color:#172e31;max-width:48rem;margin:3rem auto;padding:0 1rem;overflow-wrap:anywhere}'
             'section{background:white;padding:1rem 1.4rem;margin:1rem 0;border:1px solid #dde3e0;border-radius:12px}'
-            'h2{font-size:1.1rem;margin:0}li{margin:.4rem 0}small{display:block}</style>'
+            'h2{font-size:1.1rem;margin:0}li{margin:.4rem 0;white-space:pre-wrap}small{display:block}</style>'
             f'<strong>Agent Ready · Change review</strong><h1 style="color:{color}">{verdict}</h1>'
-            f'<p>{guidance[verdict]}</p><p>{html.escape(self.request)}</p><small>Approved base · {self.base or "none"}</small>'
+            f'<p>{guidance[verdict]}</p><p>{html.escape(self.request)}</p><small>Comparison base · {self.base or "none"}</small>'
             f'<small>Candidate · {self.head}</small><small>Run · {self.finished}</small>' + "".join(parts)
         )
         folder = Path(".checks")
@@ -312,16 +322,49 @@ def review_size(result: Decision, changes: Json) -> None:
             result.review.append(f"{count} lines added or removed, above your limit of {lines}. Review the scope.")
 
 
-def audit_app(result: Decision, policy: Json, required: set[str]) -> None:
-    if policy.get("journeys"):
-        return
+def audit_app(result: Decision, policy: Json, checks: dict[str, Json]) -> None:
     pages = ("index.html", "public/index.html", "src/app.html", "src/pages/index.astro")
     roots = ("app/page", "src/app/page", "pages/index", "src/pages/index")
     routes = [f"{root}.{ext}" for root in roots for ext in ("jsx", "tsx", "js", "ts")]
-    if "test" in required and any(Path(path).is_file() for path in (*pages, *routes)):
-        result.missing.append("Found a web entry point. Exercise a real user action and register a journey with fresh evidence.")
+    key = str(policy.get("browser", ""))
+    web = any(Path(path).is_file() for path in (*pages, *routes, "src/routes/+page.svelte", "app.vue"))
+    if Path("package.json").is_file():
+        package = load("package.json")
+        packages = set(obj(package.get("dependencies", {}))) | set(obj(package.get("devDependencies", {})))
+        web = web or bool({"next", "nuxt", "@sveltejs/kit", "react-scripts", "@angular/core"} & packages)
+    if not key:
+        if web:
+            result.missing.append("Found a web entry point. HTTP checks alone do not prove browser interaction. "
+                                  "Keep them and add a browser journey with trace and screenshot (agent-ready add browser).")
+        elif not policy.get("journeys"):
+            result.notes.append("No named user journey was checked. Ask your agent to exercise important actions.")
+        return
+    check = checks.get(key)
+    evidence = {str(j["evidence"]) for j in objects(policy.get("journeys", [])) if j["check"] == key}
+    if not check or "verify" not in layers(check) or "trace.json" not in evidence or not evidence & {"screen.png", "screen.jpg"}:
+        result.missing.append(f"Browser {key} requires a verify check, trace.json and a screen.png or screen.jpg journey.")
     else:
-        result.notes.append("No named user journey was checked. Ask your agent to exercise the important actions in the app.")
+        result.quality["Browser interaction"] = {"check": key, "status": "not run"}
+
+
+def quality_key(tool: str, mapping: Json, checks: dict[str, Json]) -> str:
+    if tool in mapping or tool in checks or tool not in {"build", "boundary"}:
+        return str(mapping.get(tool, tool))
+    candidates = [key for key, check in checks.items() if tool in layers(check)]
+    return candidates[0] if len(candidates) == 1 else tool
+
+
+def migration_hint(tool: str, checks: dict[str, Json]) -> str:
+    if tool == "prettier":
+        return " Preserve formatter policy. Agree a compatible format check with the owner before adding it."
+    if tool == "build":
+        for key, check in checks.items():
+            script = Path(str(check["run"]).split()[0])
+            if ("verify" in layers(check) and script.is_file() and Path.cwd() in script.resolve().parents
+                    and re.search(r"\b(?:npm|pnpm|yarn|bun) (?:run )?build\b", script.read_text(errors="ignore"))):
+                return (f" Possible embedded build in {key}. Verify failure propagation, add a build rule to that check "
+                        "and prove it with a deliberate build failure. The command alone is not evidence.")
+    return ""
 
 
 def audit_quality(result: Decision, policy: Json, checks: dict[str, Json]) -> None:
@@ -332,15 +375,18 @@ def audit_quality(result: Decision, policy: Json, checks: dict[str, Json]) -> No
     assigned: dict[str, str] = {}
     discovery_ids = {str(row["check"]) for row in objects(policy.get("discovery", []))}
     for tool in sorted(required):
-        key = str(mapping.get(tool, tool))
+        key = quality_key(tool, mapping, checks)
         layer, label = TOOLS[tool]
-        if (key in TOOLS and TOOLS[key][0] != layer) or assigned.get(key, layer) != layer:
+        combined = tool in {"boundary", "build"} and layer in layers(checks.get(key, {"rules": []}))
+        if not combined and ((key in TOOLS and TOOLS[key][0] != layer) or assigned.get(key, layer) != layer):
             raise ValueError(f"Use a separate check for {label}. {key} serves a different purpose.")
-        assigned[key] = layer
+        if not combined:
+            assigned[key] = layer
         expected = "lint" if layer in {"dead", "debt"} else layer
         check = checks.get(key)
         if not check or expected not in layers(check):
-            result.missing.append(f"{label} is missing. Restore {tool} or map a matching {expected} check in {POLICY}.")
+            result.missing.append(f"{label} is missing. Restore {tool} or map a matching {expected} check in {POLICY}."
+                                  + migration_hint(tool, checks))
             continue
         result.quality[f"{label} ({tool})"] = {"check": key, "status": "not run"}
         if tool in {"test", "pytest", "go-test", "cargo-test"} and key not in discovery_ids:
@@ -353,7 +399,7 @@ def audit_quality(result: Decision, policy: Json, checks: dict[str, Json]) -> No
         result.notes.append("No recognized root build manifest. Review language-specific checks with your agent.")
     if "build" not in required and not any("build" in layers(c) for c in checks.values()):
         result.notes.append("No separate production build registered.")
-    audit_app(result, policy, required)
+    audit_app(result, policy, checks)
 
 
 def report_quality(result: Decision, rows: list[Json]) -> None:
@@ -372,7 +418,7 @@ def report_quality(result: Decision, rows: list[Json]) -> None:
 
 def inventory(result: Decision) -> Plan:
     policy = load(POLICY)
-    known = {"changes", "tools", "auto_mutations", "discovery", "protect", "review", "tests", "coverage",
+    known = {"browser", "changes", "tools", "auto_mutations", "discovery", "protect", "review", "tests", "coverage",
              "exceptions", "mutations", "journeys"}
     unknown = set(policy) - known
     if unknown:
@@ -472,6 +518,9 @@ def inspect_source(result: Decision, path: str, prior: str, current: str, test: 
         if after - before:
             result.new_expectations.append(path)
         if before - after:
+            diff = difflib.unified_diff(prior.splitlines(), current.splitlines(), n=0, lineterm="")
+            changes = [line for line in diff if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
+            result.investigation.append(f"{path} · approved (-) / proposed (+)\n" + "\n".join(changes[:24])[:1800])
             result.review.append(f"An existing expectation changed in {path}. Confirm the intended behavior.")
     if path.endswith(".py"):
         compile(current, path, "exec")
@@ -528,6 +577,9 @@ def disposable(root: Path, head: str) -> None:
 
 
 def replay_tests(result: Decision, tests: list[str], paths: list[str]) -> None:
+    if not tests:
+        result.missing.append("Could not replay tests on this platform.")
+        return
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "replay"
         disposable(root, result.head)
@@ -535,7 +587,10 @@ def replay_tests(result: Decision, tests: list[str], paths: list[str]) -> None:
             ["git", "--literal-pathspecs", "restore", "--source", result.base, "--worktree", "--", *paths],
             cwd=root, check=True,
         )
-        if run(root, result.base, "ci", "--only", ",".join(tests)):
+        failed = run(root, result.base, "ci", "--only", ",".join(tests))
+        if result.investigation:
+            result.investigation.append("Approved tests replayed on candidate: " + ("failed" if failed else "passed"))
+        if failed:
             message = "The proposed implementation failed the previously approved tests. Restore the behavior."
             result.blocked.append(message)
             report = obj(json.loads((root / ".checks/report.json").read_text()))
@@ -653,6 +708,11 @@ def challenge(result: Decision, change: Json) -> None:
             result.missing.append(f"{label} needs exactly one matching source fragment. Refresh the mutation.")
             return
         target.write_text(original.replace(before, str(change["after"])))
+        if key == load(POLICY).get("browser"):
+            build = [str(c["id"]) for c in objects(load("checks.json")["checks"]) if "build" in layers(c)]
+            if build and run(root, result.base, "ci", "--only", ",".join(build), probe=True):
+                result.missing.append(f"{label} could not build the mutated application.")
+                return
         status = run(root, result.base, "ci", "--only", key, probe=True)
         report = obj(json.loads((root / ".checks/report.json").read_text()))
         row = objects(report["results"])[0]
@@ -702,6 +762,24 @@ def require_proof(result: Decision, plan: Plan, args: argparse.Namespace, active
                              "Ask for a regression test, supply an independent acceptance test, or review the behavior.")
 
 
+def verify_browser(result: Decision, browser: str) -> None:
+    folder = Path(".checks/artifacts") / browser
+    trace = json.loads((folder / "trace.json").read_text())
+    if not isinstance(trace, list):
+        raise ValueError("Expected a browser event list")
+    trace = cast("list[object]", trace)
+    events = [event if isinstance(event, str) else str(obj(event).get("action")) for event in trace]
+    if not {"click", "fill", "press", "check", "tap", "selectOption"}.intersection(events):
+        result.missing.append("Browser trace shows no user action.")
+    for name, signature in (("screen.png", b"\x89PNG\r\n\x1a\n"), ("screen.jpg", b"\xff\xd8\xff")):
+        path = folder / name
+        if path.is_file() and path.resolve() == Path.cwd() / path:
+            with path.open("rb") as image:
+                if image.read(len(signature)) == signature:
+                    return
+    result.missing.append("Browser evidence does not contain a PNG or JPEG screenshot.")
+
+
 def verify_evidence(result: Decision, plan: Plan, active: list[str]) -> None:
     for journey in plan.journeys:
         key, name = str(journey["check"]), str(journey["name"])
@@ -714,6 +792,9 @@ def verify_evidence(result: Decision, plan: Plan, active: list[str]) -> None:
             result.passed.append(name)
         else:
             result.missing.append(f"{name} has no fresh evidence at {path}.")
+    browser = str(plan.policy.get("browser", ""))
+    if browser in active and not result.missing:
+        verify_browser(result, browser)
     for key in active:
         check = plan.checks[key]
         if layers(check) & {"verify", "formal"}:
@@ -757,6 +838,8 @@ def verify(result: Decision, plan: Plan, replay: list[str], args: argparse.Names
     rows = objects(report["results"])
     report_quality(result, rows)
     if status:
+        if replay and result.investigation:
+            replay_tests(result, [key for key in plan.tests if key in active], replay)
         result.blocked.append("One or more proposed checks failed. See the detailed check report.")
         return
     if report["running"] or {str(r["id"]) for r in rows if r["status"] == "pass"} != set(active):
@@ -768,8 +851,45 @@ def verify(result: Decision, plan: Plan, replay: list[str], args: argparse.Names
         verify_evidence(result, plan, active)
 
 
+def repair_proof(result: Decision, plan: Plan, args: list[str]) -> None:
+    incident, key, diagnostic = args
+    bad = revision(incident)
+    if (not result.base or bad in {result.head, result.base} or git("merge-base", bad, result.head) != bad
+            or git("merge-base", bad, result.base) != result.base):
+        raise ValueError("Supply the broken commit between the approved base and the repair")
+    paths = names("diff", "--name-only", "-z", result.base, bad, "--")
+    original = set(names("ls-tree", "-rz", "--name-only", result.base))
+    removed = set(names("diff", "--diff-filter=D", "--name-only", "-z", result.base, bad))
+    tests = [p for p in paths if test_file(p, plan) and Path(p).suffix in CODE and p in original]
+    if not any(p in removed or assertions(git("show", f"{result.base}:{p}"), p)
+               - assertions(git("show", f"{bad}:{p}"), p) for p in tests):
+        raise ValueError("The incident did not remove an approved expectation")
+    if result.investigation or not result.new_expectations:
+        result.missing.append("Restore the approved expectations and add a permanent regression test before closing the repair.")
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "incident"
+        disposable(root, result.head)
+        sources = [path for path in paths if Path(path).suffix in CODE and not test_file(path, plan)
+                   and not matches(path, GUARDS)]
+        if not sources or key not in plan.tests or not diagnostic.strip():
+            raise ValueError("Identify the broken implementation, test and expected diagnostic")
+        subprocess.run(["git", "--literal-pathspecs", "restore", "--source", bad, "--worktree", "--", *sources],
+                       cwd=root, check=True)
+        status = run(root, result.base, "ci", "--only", key, probe=True)
+        rows = objects(obj(json.loads((root / ".checks/report.json").read_text()))["results"])
+        if status == 1 and len(rows) == 1 and rows[0]["status"] == "fail" and diagnostic in str(rows[0]["output"]):
+            result.passed.append(f"Restored expectations rejected {bad[:12]} ({diagnostic}) and passed on the repair.")
+        else:
+            result.missing.append("The repaired tests did not reproduce the expected failure on the broken implementation.")
+
+
 def behavior_proof(result: Decision, plan: Plan, active: list[str], args: argparse.Namespace) -> None:
     discovery(result, plan, active)
+    if args.repair_from:
+        if args.repair_from[1] not in active:
+            raise ValueError("The repair check must run on this platform")
+        repair_proof(result, plan, strings(args.repair_from))
     require_proof(result, plan, args, active)
     if args.prove_fix:
         if args.prove_fix[0] not in active:
@@ -819,10 +939,20 @@ def inspect_base(result: Decision, ref: str) -> None:
             issues.append(f"Protected configuration changed — {path}. Review separately.")
 
 
+def baseline(ref: str | None) -> str:
+    if not ref and subprocess.run(["git", "rev-parse", "--verify", "--quiet", APPROVED],
+                                  capture_output=True, check=False).returncode:
+        raise ValueError("No local owner-approved baseline. Run gate --setup and request independent owner review.")
+    return ref or APPROVED
+
+
 def evaluate(result: Decision, args: argparse.Namespace) -> None:
     if git("rev-parse", "--show-prefix"):
         raise ValueError("Run the gate from the root of the Git repository")
     if args.audit:
+        if subprocess.run(["git", "rev-parse", "--verify", "--quiet", APPROVED], capture_output=True, check=False).returncode:
+            result.notes.append("No local owner-approved baseline. Dashboard results are not approval. "
+                                "Run gate --setup, then have the owner review the exact commit.")
         inventory(result)
         return
     result.head = revision("HEAD")
@@ -835,7 +965,7 @@ def evaluate(result: Decision, args: argparse.Namespace) -> None:
             raise ValueError("Commit the gate, runner, registry and policy before verifying setup")
         result.notes.append("First setup only. Review these protections before approving this revision.")
     else:
-        inspect_base(result, args.base or APPROVED)
+        inspect_base(result, baseline(args.base))
         if result.blocked:
             return
     plan = inventory(result)
@@ -866,6 +996,7 @@ def main() -> int:
     parser.add_argument("--prove-fix", nargs=2, metavar=("TEST_ID", "EXPECTED_FAILURE"),
                         help="require changed tests to reproduce this failure on the old implementation")
     parser.add_argument("--acceptance", help="owner-supplied Python test outside the checkout, run in a disposable clone")
+    parser.add_argument("--repair-from", nargs=3, metavar=("INCIDENT", "TEST_ID", "EXPECTED_FAILURE"))
     parser.add_argument("--request", default="", help="plain-language owner request for the report")
     args = parser.parse_args()
     decision = Decision(request=args.request, setup=args.setup)

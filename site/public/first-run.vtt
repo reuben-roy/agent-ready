@@ -1,0 +1,118 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:02.082
+Your agent says checkout works.
+
+00:00:02.082 --> 00:00:06.985
+Three items at twenty five dollars each should cost seventy five dollars.
+
+00:00:06.985 --> 00:00:09.000
+Let’s make the agent prove it.
+
+00:00:09.000 --> 00:00:11.912
+On a new computer, start with Git and Python.
+
+00:00:11.912 --> 00:00:16.831
+Ask your coding agent to review the public repository and install the skill.
+
+00:00:16.831 --> 00:00:18.708
+Keep it outside your project.
+
+00:00:18.708 --> 00:00:21.180
+Open the project in your coding agent.
+
+00:00:21.180 --> 00:00:24.823
+Paste the website setup prompt and add your own example.
+
+00:00:24.823 --> 00:00:28.792
+Ask for a deliberate mistake so you can see the test working.
+
+00:00:28.792 --> 00:00:31.815
+Here is the real setup report for a sample shop.
+
+00:00:31.815 --> 00:00:34.020
+Setup checked means the checks ran.
+
+00:00:34.020 --> 00:00:36.666
+Read what they cover and what they missed.
+
+00:00:36.666 --> 00:00:39.375
+Only you should approve a starting version.
+
+00:00:39.375 --> 00:00:41.726
+Open dot checks, report dot HTML.
+
+00:00:41.726 --> 00:00:44.860
+This saved dashboard shows which checks ran.
+
+00:00:44.860 --> 00:00:49.917
+Even a green dashboard is not a full comparison with a trusted version.
+
+00:00:49.917 --> 00:00:52.476
+Watch the command appear at the bottom.
+
+00:00:52.476 --> 00:00:55.954
+A switch in the saved report only prepares a command.
+
+00:00:55.954 --> 00:00:57.792
+The project has not changed.
+
+00:00:57.792 --> 00:01:03.040
+For live controls, ask the agent to run this command and open the local address.
+
+00:01:03.040 --> 00:01:06.583
+Live switches edit the project rules and rerun checks.
+
+00:01:06.583 --> 00:01:10.236
+Here, I turned off the order check in a disposable copy.
+
+00:01:10.236 --> 00:01:13.757
+The dashboard correctly shows incomplete verification.
+
+00:01:13.757 --> 00:01:17.083
+Never turn off a check to make a failure disappear.
+
+00:01:17.083 --> 00:01:20.235
+I switched it back on and the check passed again.
+
+00:01:20.235 --> 00:01:23.000
+Review any lasting rule changes separately.
+
+00:01:23.000 --> 00:01:26.039
+Now the calculation adds instead of multiplying.
+
+00:01:26.039 --> 00:01:28.128
+The agent also weakened the test.
+
+00:01:28.128 --> 00:01:34.458
+Replaying the original test against the change catches twenty eight dollars instead of seventy five.
+
+00:01:34.458 --> 00:01:38.160
+The new test only asks if the total is greater than zero.
+
+00:01:38.160 --> 00:01:40.563
+That would let a wrong price through.
+
+00:01:40.563 --> 00:01:43.875
+If the rule really changed, stop and ask the owner.
+
+00:01:43.875 --> 00:01:45.920
+Here the rule did not change.
+
+00:01:45.920 --> 00:01:53.958
+The agent restores the exact expectation, fixes the multiplication, and adds a second example to prevent a repeat.
+
+00:01:53.958 --> 00:01:59.172
+The new test catches twenty seven instead of fifty on the broken calculation.
+
+00:01:59.172 --> 00:02:01.542
+The same test passes on the repair.
+
+00:02:01.542 --> 00:02:05.423
+This demo compared two saved versions without recording approval.
+
+00:02:05.423 --> 00:02:09.125
+Check the request and evidence before you decide what to ship.
+
+00:02:09.125 --> 00:02:15.792
+Go to Agent Ready, copy the setup prompt, and tell your agent one thing your users count on.

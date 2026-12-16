@@ -74,6 +74,16 @@ Each value names a real check ID in `checks.json` with the matching layer. Dead 
 
 **Upgrading an existing project** requires a separate change. Rerun setup from the trusted installation. It preserves customized files, registries, policies and workflows. Merge the suggested checks, canaries, discovery commands and relevant preset changes. Run `doctor` and the full setup gate, then review the policy change independently. For an existing file of known issues introduced for the first time, a path rule in `.checks-baselines.json` can pin its reviewed UTF-8 contents with `initial_sha256`. Once the trusted base contains the file, the normal count comparison applies. An explicit `max` takes precedence.
 
+For a narrow upgrade, run `agent-ready add core`. It preflights the runner, gate and journey driver against known kit hashes and refuses customized versions. Review the changes separately. This leaves other scripts, rules and workflows alone. A single unambiguous check with a `boundary` rule can serve that purpose alongside ESLint. An embedded build needs an explicit `build` rule and proven failure propagation. An invocation found in a smoke script is a hint only. Map ambiguous checks in `tools`. If a formatter was deliberately removed, discuss a compatible alternative rather than silently overriding that policy.
+
+## Repair a weakened test
+
+Open the investigation in the owner report. A compact diff shows removed and added lines. Inspect the full local diff for larger changes and avoid sensitive data in fixtures. The gate replays changed approved tests in a disposable checkout. The implementing agent handles the repair according to the skill. The gate never writes over a test or guesses the intended business rule.
+
+For an accidental change, restore the trusted requirement, fix the implementation, and add an assertion covering the failure. Keep the broken commit in the branch for the comparison. Rerun the original command with the same options and `--repair-from INCIDENT_SHA TEST_ID "specific failure text"`. This overlays the incident's changed application sources onto the repaired checkout in a disposable clone and requires the named test to fail for the stated reason. Use the new assertion's diagnostic. The regular run must also pass. This checks the suite and diagnostic together. It cannot prove which individual assertion caused a shared diagnostic.
+
+If the new expectation might be deliberate, show the owner the request, old and proposed examples, exact revision and replay result. Keep the accepted tests in place pending independent review. Acknowledging a change never turns a failing test into a pass.
+
 ## Prove a bug fix
 
 For a reported bug, use the ID of the test suite and a diagnostic specific to the failing assertion. This example assumes the new test checks that a negative quantity costs zero and Vitest reports the old total as −25.

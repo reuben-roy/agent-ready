@@ -1,0 +1,347 @@
+---
+import { repo, prompt, trials, counts } from "../data";
+import "../style.css";
+import inter from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
+import anton from "@fontsource/anton/files/anton-latin-400-normal.woff2?url";
+const file = repo + "/blob/main/";
+const url = "https://agent-ready.explosion.fun/";
+const stages = ["Ordinary tests", "Agent Ready", "Add your example"];
+const explanations = [
+  "All 23 mistakes passed when each change ran with its own tests. What if we kept the tests you trusted?",
+  "Replaying the approved tests stopped 14 mistakes. Nine still passed because the old tests didn’t cover the new request.",
+  "An independent check of the requested behavior stopped the last nine. All 27 correct changes still passed.",
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agent Ready — Would you ship it?</title>
+    <meta
+      name="description"
+      content="Try a $75 checkout, see which mistakes get through, and give your coding agent one prompt to set up checks."
+    />
+    <link rel="canonical" href={url} />
+    <link rel="icon" href="/mark.svg" />
+    <meta property="og:image" content={url + "share.png"} />
+    <meta property="og:title" content="Agent Ready — Would you ship it?" />
+    <meta property="og:url" content={url} />
+    <link rel="preload" href={inter} as="font" type="font/woff2" crossorigin />
+    <style
+      is:inline
+      set:html={`@font-face{font-family:Inter;src:url(${inter});font-weight:100 900;font-display:swap}@font-face{font-family:Anton;src:url(${anton});font-display:swap}`}
+    ></style>
+  </head>
+  <body>
+    <a class="get" href="#setup">
+      Get Agent Ready ↗
+    </a>
+    <main>
+      <section class="hero">
+        <nav>
+          <img src="/mark.svg" width="48" height="32" alt="Agent Ready" />
+          <a href="#results">The results ↓</a>
+        </nav>
+        <h1>Agent Ready</h1>
+        <div class="art">
+          <img
+            src="/1.webp"
+            fetchpriority="high"
+            alt="Twisted steel loop with orange plates out of line"
+          />
+        </div>
+        <div class="edge">
+          <p>
+            Put your agent’s
+            <br />
+            code under pressure
+            <br />
+            before you ship.
+          </p>
+          <a class="pill" href="#demo">
+            Try the demo　↓
+          </a>
+        </div>
+        <div class="wipe"></div>
+      </section>
+      <section id="demo">
+        <header>
+          <strong>AGENT READY</strong>
+          <small>Checkout / Illustration</small>
+          <a href="#results">Skip to results ↓</a>
+        </header>
+        <h2>
+          WOULD YOU<span class="sr"> SHIP IT?</span>
+        </h2>
+        <div class="art">
+          <img
+            src="/3.webp"
+            alt="Yellow flight case marked Ship it?"
+            loading="lazy"
+          />
+        </div>
+        <div class="edge" id="choice">
+          <p>
+            You asked for free shipping from $75. Your agent says it’s done.
+          </p>
+          <div class="options js">
+            <button id="ship">
+              Ship it <span>↗</span>
+            </button>
+            <button id="check">
+              Check it first <span>→</span>
+            </button>
+          </div>
+          <noscript>
+            In this example, shipping is free only over $75. At exactly $75, the
+            customer pays $80. Checking first catches the extra $5. With the
+            fix, orders of $74, $75 and $76 cost $79, $75 and $76.
+          </noscript>
+        </div>
+        <div id="answer" hidden>
+          <h3 tabindex="-1" id="verdict"></h3>
+          <p id="story"></p>
+          <p>
+            You already know what a mistake looks like. Your test can be as
+            simple as{" "}
+            <strong>“An order of exactly $75 should cost $75.”</strong>
+          </p>
+          <table>
+            <caption>Checkout with $5 shipping below $75</caption>
+            <thead>
+              <tr>
+                <th>Order</th>
+                <th>Expected</th>
+                <th>Charged</th>
+                <th>Result</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <div class="actions">
+            <button id="fix" class="pill">
+              Try the fix →
+            </button>
+            <button id="reset">Try again ↺</button>
+            <a href="#results">See the results ↓</a>
+          </div>
+        </div>
+      </section>
+      <section id="results">
+        <div class="intro">
+          <h2>
+            Which mistakes
+            <br />
+            get through?
+          </h2>
+          <p>
+            50 proposals. One line each. Blue lines are correct. Orange lines
+            are mistakes. A square marks a stop.
+          </p>
+        </div>
+        <div class="tabs js" role="group" aria-label="Compare checks">
+          {stages.map((name, i) => (
+            <button aria-pressed={i === 0}>
+              <small>0{i + 1}</small> {name}
+            </button>
+          ))}
+        </div>
+        <div id="graph" aria-hidden="true">
+          <div class="labels">
+            <span>Approved tests</span>
+            <span>Your example</span>
+            <span>Eligible</span>
+          </div>
+          <svg
+            viewBox="0 0 1000 320"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            {trials.map((t, i) => {
+              const y = 20 + ((i * 17) % 50) * 5.6;
+              const a = t.correct ? 185 + 48 * Math.sin(i) : 30 + i * 2;
+              const b = t.correct ? 179 + i * 1.5 : 52 + i * 1.8;
+              const d = `M0 ${y} C160 ${154 + 148 * Math.sin(i * 1.6)} 260 ${300 - i * 2} 358 ${a + 45} C394 ${a + 16} 411 ${a + 10} 450 ${a} S615 ${t.correct ? 100 + i : 18 + i * 1.7} 730 ${b} S896 ${t.correct ? 146 : 225} 1000 ${t.correct ? 171 + i * 2.7 : 21 + i * 2.5}`;
+              return (
+                <g
+                  data-row={t.id}
+                  data-stop={t.correct ? 3 : t.gate ? 2 : 1}
+                  style={`color:${t.correct ? ["#244eff", "#296aff", "#73bcff", "#102be3"][i % 4] : "#ff7745"};stroke-width:${i % 3 === 0 ? 2 : 1.1}`}
+                >
+                  <path d={d} fill="none" stroke="currentColor" />
+                  <rect
+                    width="9"
+                    height="9"
+                    fill="#ffbd88"
+                    x="-4.5"
+                    y="-4.5"
+                    visibility="hidden"
+                  />
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+        <div class="transport js">
+          <button id="play">Replay ↺</button>
+          <input
+            type="range"
+            aria-label="Trace progress"
+            min="0"
+            max="100"
+            value="100"
+          />
+        </div>
+        <div aria-live="polite">
+          {counts.map((count, i) => (
+            <div class="readout" data-stage={i}>
+              <h3>{count} mistakes got through</h3>
+              <p>{explanations[i]}</p>
+            </div>
+          ))}
+        </div>
+        <p class="note">
+          Passing only makes a proposal eligible for your review. You decide
+          what ships. Two local models chose from fixed patches on five small
+          tasks, each with five seeds. The extra example matched the scoring
+          case directly. These results can’t predict real-world defect rates.{" "}
+          <a href={file + "benchmarks/README.md"}>Method</a> ·{" "}
+          <a href={file + "benchmarks/local.json"}>50 records ↗</a>
+        </p>
+      </section>
+      <section id="setup">
+        <h2>
+          You know what should work.
+          <br />
+          Make your agent prove it.
+        </h2>
+        <div class="art">
+          <img src="/1.webp" alt="" loading="lazy" />
+        </div>
+        <div class="form">
+          <p>
+            Paste this into your coding agent with your project open. It will
+            set up checks and show you a report. Review the starting point
+            separately before you approve it.
+          </p>
+          <label class="js">
+            Add one example (optional)
+            <input
+              id="example"
+              autocomplete="off"
+              placeholder="An order of exactly $75 should cost $75."
+            />
+          </label>
+          <textarea
+            aria-label="Setup prompt"
+            readonly
+            rows="8"
+          >{prompt}</textarea>
+          <button class="pill js" id="copy">
+            Copy setup prompt ↗
+          </button>
+          <p role="status"></p>
+        </div>
+        <div class="walkthrough">
+          <div>
+            <h3>Watch your first check</h3>
+            <p>
+              Install once, set up a project and catch a wrong checkout total.
+              See what changes when you switch from a saved report to live
+              controls, then follow the repair and decide what to approve.
+            </p>
+          </div>
+          <video
+            controls
+            playsinline
+            preload="none"
+            poster="/first-run.jpg"
+            aria-label="Agent Ready setup walkthrough"
+          >
+            <source src="/first-run.mp4" type="video/mp4" />
+            <track
+              default
+              kind="captions"
+              src="/first-run.vtt"
+              srclang="en"
+              label="English"
+            />
+          </video>
+        </div>
+        <details>
+          <summary>What can I ask it to check?</summary>
+          <p>
+            “Count every project on the page.” When we deliberately brought back
+            a bug on explosion.fun, the check counted 19 project cards. The
+            counter showed 16. The mismatch blocked the change.
+          </p>
+          <p>
+            For an old rule, an agent might weaken “the total equals $75” to
+            “the total is a number”. Agent Ready can replay the approved test
+            against the new code. For a new rule, keep a separate example
+            outside the implementing agent’s control.
+          </p>
+        </details>
+        <details>
+          <summary>How do I read the report?</summary>
+          <dl>
+            {[
+              [
+                "Verified",
+                "Review the evidence for this exact change before accepting it.",
+              ],
+              ["Blocked", "Ask for a fix and another demonstration."],
+              [
+                "Needs your decision",
+                "Review changed expectations, sensitive files or missing tests.",
+              ],
+              ["Unverified", "Ask what evidence, tool or platform is missing."],
+              [
+                "Setup checked",
+                "Inspect the initial protections before choosing a baseline.",
+              ],
+            ].map(([name, desc]) => (
+              <>
+                <dt>{name}</dt>
+                <dd>{desc}</dd>
+              </>
+            ))}
+          </dl>
+          <a href={file + "docs/gate.md"}>Owner guide ↗</a>
+        </details>
+        <details>
+          <summary>Local Git, GitHub and the technical checks</summary>
+          <p>
+            Local Git hooks run on your machine and can be bypassed. Optional
+            GitHub Actions show results under a pull request’s Checks tab. An
+            owner must separately require passing checks to block merges. Keep
+            approvals and independent tests outside the implementing agent’s
+            control.
+          </p>
+          <p>
+            Depending on the project and configuration, checks include lint for
+            code quality, types, unused code, automated tests, secret scanning,
+            dependency boundaries and production builds. Deliberate mistakes
+            test whether the protections work.
+          </p>
+          <p>
+            Already installed? Ask “Use $agent-ready to set up this project and
+            show me the owner report. Leave approvals to me.”
+          </p>
+        </details>
+        <footer>
+          <a href={repo}>GitHub ↗</a>
+          <a href={file + "README.md"}>README</a>
+          <a href={repo + "#cli-setup"}>Setup</a>
+          <a href={file + "benchmarks/README.md"}>Benchmarks</a>
+          <a href={file + "LICENSE"}>License</a>
+        </footer>
+      </section>
+    </main>
+    <script>
+      import "../story";
+    </script>
+  </body>
+</html>

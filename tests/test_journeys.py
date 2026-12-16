@@ -107,3 +107,22 @@ print(json.dumps({'status': 'paid'}))
         for width in (390, 1280):
             self.exercise("browser", {"click": "button"}, state="p", viewport={"width": width, "height": 800})
             self.assertGreater((self.repo.root / "browser/screen.png").stat().st_size, 500)
+
+    @unittest.skipUnless(os.environ.get("AGENT_READY_BROWSER"), "Install Playwright and Chromium")
+    def test_setup_browser_proves_a_real_action_and_recovery(self) -> None:
+        repo = self.repo
+        model = {"driver": "browser", "serve": "dist", "initial": "open", "state": "#status",
+                 "steps": [{"event": "pay", "click": "button"}], "transitions": {"open": {"pay": "paid"}}}
+        repo.write("scripts/verify-browser.json", json.dumps(model))
+        page = """<p id="status">open</p><button onclick="document.querySelector('p').innerText='paid'">Pay</button>"""
+        repo.write("dist/index.html", page)
+        repo.init("--github").check_returncode()
+        self.assertIn("playwright install --with-deps", (repo.root / ".github/workflows/checks.yml").read_text())
+        artifacts = repo.root / ".checks/artifacts/browser"
+        for state in ("paid", "broken", "paid"):
+            repo.write("dist/index.html", page.replace("paid", state))
+            proc = repo.check("ci", "--only", "browser")
+            self.assertEqual(proc.returncode, int(state == "broken"), proc.stdout + proc.stderr)
+            event = json.loads((artifacts / "trace.json").read_text())[0]
+            self.assertEqual((event["action"], event["observed"]), ("click", state))
+            self.assertGreater((artifacts / "screen.png").stat().st_size, 500)

@@ -99,6 +99,26 @@ class RegressionBenchmark(unittest.TestCase):
         self.assertNotIn("TRUSTED_", workflow.stdout)
         self.assertNotIn("pull_request_target", workflow.stdout)
 
+    def test_repair_proof_requires_specific_failure_and_restoration(self) -> None:
+        repo = fixture(self)
+        base = sh(repo.root, "git", "rev-parse", "HEAD").stdout
+        repo.write("orders.py", ORDER.replace("*", "+"))
+        repo.write("test_orders.py", TEST.replace("assertEqual(total(25, 3), 75)", "assertGreater(total(25, 3), 0)"))
+        incident = commit(repo)
+        failure = self.gate(repo, "Blocked")
+        for detail in ("assertEqual", "assertGreater", "--repair-from", "replayed on candidate: failed"):
+            self.assertIn(detail, failure)
+        repo.write("orders.py", ORDER)
+        repo.write("test_orders.py", TEST)
+        args = ("--repair-from", incident, "orders")
+        commit(repo)
+        self.assertIn("permanent regression", self.gate(repo, "Unverified", *args, "11 != 24"))
+        repo.write("test_orders.py", TEST + "        self.assertEqual(total(8, 3), 24)\n")
+        commit(repo)
+        self.gate(repo, "Unverified", *args, "unrelated")
+        self.assertIn("Restored expectations rejected", self.gate(repo, "Verified", *args, "28 != 75"))
+        self.assertEqual(sh(repo.root, "git", "rev-parse", "refs/agent-ready/approved").stdout, base)
+
     def test_weakened_test_cannot_hide_regression(self) -> None:
         repo = fixture(self)
         repo.write("orders.py", ORDER.replace("*", "+"))

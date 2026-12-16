@@ -32,6 +32,11 @@ PINS = {
     "Swatinem/rust-cache": "d1527c8f67ef9af357290475d4af4b0fab8f12e0",
 }
 GITHUB_ACTIONS_APP = 15368
+RELEASE = {
+    "scripts/check": "b07e588f5536d14cfa5c34e6b9ef2b03393ae4e90495bdb67339b03ec9792e9e",
+    "scripts/gate": "cf77b7fce5cb3a7a762fe1183a8884be2c226a419a003e122828fc5648aa6d30",
+    "scripts/verify-journey": "b49a69a65df254d12d5c39c02a667a7addec6e5f1dec1a683a141eec12f8ab56",
+}
 PREVIOUS = {
     "scripts/check": "99b7962cd87d11bcf612029fff7d410a1d2375312fd28426361020b18ed135ac",
     "scripts/gate": "27d7305a0cc9d82fe8644ec1c34286d7a19c3080f25afe056de95758824fecf9",
@@ -63,7 +68,7 @@ UNIVERSAL_CHECK_IDS = (
     "actionlint",
 )
 HARNESS_PIECES = ("harness:codex", "harness:claude", "harness:cursor", "harness:agents")
-OTHER_PIECES = ("runner", "boundary", "hooks:git", "ci:github")
+OTHER_PIECES = ("core", "browser", "runner", "boundary", "hooks:git", "ci:github")
 VALID_PIECES = {
     *OTHER_PIECES,
     *UNIVERSAL_CHECK_IDS,
@@ -77,6 +82,11 @@ AGENTS_BLOCK = f"""{BEGIN}
 
 Run `scripts/check commit` while editing, `scripts/check ci` before handoff, then verify the clean commit
 against the owner's approved base with the external Agent Ready gate. Report failures and missing evidence.
+On a changed expectation read the investigation in .checks/decision.json. Replay the approved test.
+If accidental, restore only the lost expectation, preserve new coverage, fix the implementation,
+add a permanent regression and rerun the same external gate on the repaired commit without waiting.
+If intent is unclear or changed, stop and show both expectations and the replay to the owner.
+Never pass --reviewed-sha or change the approved ref yourself.
 Use disposable data. Leave approvals, publishing and permissions to the owner.
 
 ## When you fix a bug or take a correction
@@ -755,7 +765,8 @@ def copy_kit(
         if target.is_symlink() or any(parent.is_symlink() for parent in target.parents if root in parent.parents):
             raise ValueError(f"refusing symbolic link at {rel}")
         if (target.exists() and target.read_bytes() != source.read_bytes()
-                and hashlib.sha256(target.read_bytes()).hexdigest() not in (LEGACY.get(str(rel)), PREVIOUS.get(str(rel)))):
+                and hashlib.sha256(target.read_bytes()).hexdigest() not in (LEGACY.get(str(rel)), PREVIOUS.get(str(rel)),
+                                                                          RELEASE.get(str(rel)))):
             raise ValueError(f"existing custom file at {rel}. Preserve and integrate it before installing")
         files.append((source, rel))
     for source, rel in files:
@@ -915,6 +926,9 @@ def copy_init_configs(root: Path, stacks: list[Stack]) -> None:
 
 
 def write_ci(root: Path, stacks: list[Stack], offline: bool, force: bool = False) -> None:
+    browser = browser_entry(root)
+    if browser:
+        stacks = [*stacks, Stack("browser", [], [f"      - run: {browser_ci(browser)}\n"])]
     workflow = root / ".github" / "workflows" / "checks.yml"
     if not workflow.exists() or force:
         template = render_workflow_template(stacks, default_branch(root))
@@ -1017,6 +1031,87 @@ def discovery_rules(checks: list[Entry]) -> list[dict[str, object]]:
     return [{"check": c.id, "run": commands[c.id][0], "pattern": commands[c.id][1]} for c in checks if c.id in commands]
 
 
+BROWSER_MODEL = "scripts/verify-browser.json"
+PLAYWRIGHT = "uv run --no-project --with playwright==1.66.0"
+
+
+def browser_entry(root: Path) -> Entry | None:
+    if (root / BROWSER_MODEL).is_file():
+        model = cast("dict[str, object]", json.loads((root / BROWSER_MODEL).read_text()))
+        if model.get("driver") != "browser" or not model.get("state") or not (model.get("steps") or model.get("explore")):
+            raise ValueError(f"{BROWSER_MODEL} needs a browser driver, state selector and actions")
+        command = f"{PLAYWRIGHT} python scripts/verify-journey {BROWSER_MODEL}"
+    elif (root / "package.json").is_file():
+        scripts = cast("dict[str, str]", json.loads((root / "package.json").read_text()).get("scripts", {}))
+        if "playwright test" not in scripts.values():
+            return None
+        command = "python3 scripts/verify-journey --suite"
+    else:
+        return None
+    return Entry("browser", "verify", "ci", "A real browser interaction reaches the expected state.", command)
+
+
+def browser_ci(entry: Entry) -> str:
+    if entry.run.endswith("--suite"):
+        return "node_modules/.bin/playwright install --with-deps chromium"
+    return f"{PLAYWRIGHT} playwright install --with-deps chromium --only-shell"
+
+
+def register_browser(policy: dict[str, object], entry: Entry) -> None:
+    policy["browser"] = entry.id
+    journeys = cast("list[dict[str, str]]", policy.setdefault("journeys", []))
+    image = "screen.jpg" if entry.run.endswith("--suite") else "screen.png"
+    journeys.extend({"name": f"Browser {name}", "check": entry.id, "evidence": name} for name in ("trace.json", image))
+    print("  Browser: add a targeted interaction mutation to .agent-ready.json. Install with " + browser_ci(entry))
+
+
+def upgrade_core(root: Path) -> None:
+    for rel, digest in RELEASE.items():
+        dest = root / rel
+        trusted = {LEGACY.get(rel), PREVIOUS.get(rel), digest}
+        if dest.is_symlink() or dest.parent.is_symlink():
+            raise ValueError(f"Refusing linked path {rel}")
+        if (dest.exists() and dest.read_bytes() != (KIT / rel).read_bytes()
+                and hashlib.sha256(dest.read_bytes()).hexdigest() not in trusted):
+            raise ValueError(f"Custom {rel} preserved. Review differences manually.")
+    for rel in RELEASE:
+        copy_with_mode(KIT / rel, root / rel, Path(rel))
+    print("Updated runner, gate and journey driver. Registry, policy, hooks and workflows unchanged.")
+
+
+def add_browser(root: Path) -> None:
+    entry = browser_entry(root)
+    if not entry:
+        raise ValueError(f"Define the real interaction in {BROWSER_MODEL} or use a playwright test script. See docs/journeys.md")
+    driver = Path("scripts/verify-journey")
+    if not (root / driver).exists() or (root / driver).read_bytes() != (KIT / driver).read_bytes():
+        raise ValueError("Review the installed driver and run agent-ready add core before adding browser coverage")
+    config, registry = root / ".agent-ready.json", root / "checks.json"
+    if config.is_symlink() or registry.is_symlink():
+        raise ValueError("Refusing linked configuration")
+    policy = cast("dict[str, object]", json.loads(config.read_text()))
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(registry.read_text()))
+    if "browser" in policy or any(c["id"] == entry.id for c in data["checks"]):
+        raise ValueError("Existing browser setup preserved. Review its evidence and CI dependencies.")
+    register_browser(policy, entry)
+    data["checks"].append(entry.json())
+    for path, content in ((registry, data), (config, policy)):
+        path.write_text(json.dumps(content, indent=2) + "\n")
+    print("  Existing workflows preserved. Add the install command above before verification.")
+
+
+def install_policy(root: Path, policy: dict[str, object], suggested: list[Entry]) -> None:
+    browser = browser_entry(root)
+    web_paths = ("index.html", "public/index.html", "src/app", "app", "src/pages", "pages", "src/routes", "app.vue")
+    if not browser and any((root / n).exists() for n in web_paths):
+        print("  Check interactive pages. Keep HTTP tests and define a real action in scripts/verify-browser.json. "
+              "Then run agent-ready add browser. See docs/journeys.md.")
+    if browser and not any((root / n).exists() for n in ("checks.json", ".agent-ready.json")):
+        suggested.append(browser)
+        register_browser(policy, browser)
+    write_text_file(root / ".agent-ready.json", json.dumps(policy, indent=2) + "\n")
+
+
 def init(root: Path, opts: InitOptions) -> int:
     if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root, capture_output=True, check=False).returncode:
         print(f"{root} is not a git repository; run git init first", file=sys.stderr)
@@ -1044,7 +1139,7 @@ def init(root: Path, opts: InitOptions) -> int:
         "protect": [], "review": [], "tests": [], "coverage": {}, "mutations": [], "journeys": [],
         "exceptions": exceptions,
     }
-    write_text_file(root / ".agent-ready.json", json.dumps(policy, indent=2) + "\n")
+    install_policy(root, policy, suggested)
     registry = root / "checks.json"
     if registry.is_file():
         entries = cast("dict[str, list[dict[str, object]]]", json.loads(registry.read_text())).get("checks", [])
@@ -1158,7 +1253,11 @@ def add_pieces(root: Path, pieces: list[str], force: bool, offline: bool) -> int
         )
         return 2
     for piece in pieces:
-        if piece == "runner":
+        if piece == "core":
+            upgrade_core(root)
+        elif piece == "browser":
+            add_browser(root)
+        elif piece == "runner":
             rel = Path("scripts") / "check"
             print(f"  {copy_editable_file(KIT / rel, root / rel, rel, force)} {rel}")
         elif piece == "boundary" or piece in UNIVERSAL_CHECK_IDS:
@@ -1177,7 +1276,11 @@ def add_pieces(root: Path, pieces: list[str], force: bool, offline: bool) -> int
 
 def list_catalog() -> int:
     sections = [
-        ("Core runner", [("runner", "Portable check runner (scripts/check)")]),
+        ("Core runner", [
+            ("runner", "Portable check runner (scripts/check)"),
+            ("core", "Upgrade known runner, gate and journey versions without touching policy"),
+            ("browser", "Register the browser model or existing Playwright suite and evidence"),
+        ]),
         (
             "Universal checks",
             [
@@ -1324,7 +1427,11 @@ def doctor(root: Path) -> int:
     if not (root / "scripts/gate").is_file():
         print("[fail] scripts/gate missing. Rerun init.")
         failures += 1
-    if not failures:
+    for rel in RELEASE:
+        path = root / rel
+        if path.is_file() and path.read_bytes() != (KIT / rel).read_bytes():
+            print(f"[warn] {rel} differs from this kit. Review and migrate before relying on local or CI results.")
+    if (root / "scripts/check").is_file():
         failures += subprocess.run([sys.executable, "-I", str(KIT / "scripts/gate"), "--audit"], cwd=root,
                                    check=False).returncode
     return 1 if failures else 0

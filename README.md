@@ -20,6 +20,14 @@ git clone https://github.com/reuben-roy/agent-ready.git ~/.agents/skills/agent-r
 
 The setup agent should preserve your work, install checks for the actual project, run them against real examples, and show you what still needs attention. A new installation requires a separate owner review. **Never ask the implementing agent to approve its own baseline.**
 
+### Your first check
+
+Ask the agent for one example you can recognize. For a website, name a button and what should happen after a click. Keep existing HTTP tests. The [browser setup](docs/journeys.md) adds a real interaction with a trace, a screenshot and a deliberate failure. An HTTP response alone cannot show that a button works.
+
+Open `.checks/report.html` for the saved dashboard. Its switches prepare a command for review. For live controls, `scripts/check ci --ui` edits the registry and reruns checks. A green dashboard only describes that run. The [full gate](docs/gate.md) checks the committed version and produces the separate owner decision.
+
+If a test gets weaker, the agent should [investigate and repair it](docs/gate.md#repair-a-weakened-test) before reporting success. You decide whether a changed expectation is intentional.
+
 ### When your agent says “done”
 
 Give it this follow-up prompt.

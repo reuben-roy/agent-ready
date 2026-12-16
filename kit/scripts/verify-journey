@@ -5,12 +5,17 @@ from __future__ import annotations
 import argparse
 import hashlib
 import http.client
+import http.server
 import importlib
 import json
 import os
 import subprocess
 import sys
+import tempfile
+import threading
+import zipfile
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote, urlsplit
@@ -97,6 +102,8 @@ def replay(spec: Data, folder: Path, driver: Callable[[Data], str]) -> None:
             event = step["event"]
             expected = spec["transitions"][state][event]
             record: Data = {"from": state, "event": event, "expected": expected, "observed": None}
+            if spec["driver"] == "browser":
+                record["action"] = "click" if "click" in step else "fill" if "fill" in step else "observe"
             trace.append(record)
             actual = driver(step)
             record["observed"] = actual
@@ -116,7 +123,6 @@ def browser(spec: Data, folder: Path) -> None:
         chromium = playwright.chromium.launch()
         page = chromium.new_page(viewport=spec.get("viewport", {"width": 1280, "height": 800}))
         page.set_default_timeout(10000)
-        page.goto(spec["url"])
 
         def action(step: Data) -> str:
             if "fill" in step:
@@ -125,24 +131,88 @@ def browser(spec: Data, folder: Path) -> None:
                 page.locator(step["click"]).click()
             if "wait" in step:
                 page.locator(step["wait"]).wait_for(state="visible")
-            return str(page.locator(spec["state"]).inner_text()).strip()
+            target = page.locator(spec["state"])
+            if "attribute" in spec:
+                return str(target.get_attribute(spec["attribute"]))
+            return str(target.inner_text()).strip()
 
         try:
+            response = page.goto(spec["url"])
+            if not response or not response.ok:
+                raise ValueError("Browser could not load the test page")
             replay(spec, folder, action)
+            if not any("click" in step or "fill" in step for step in actions(spec)):
+                raise ValueError("Browser coverage needs a click or fill")
         finally:
             page.screenshot(path=str(folder / "screen.png"), full_page=True)
             chromium.close()
 
 
+def serve_export(spec: Data, folder: Path) -> None:
+    export = Path(spec["serve"]).resolve(strict=True)
+    if Path.cwd() not in export.parents or not export.is_dir() or ".git" in export.parts:
+        raise ValueError("Serve a dedicated local build directory inside the project")
+    handler = partial(http.server.SimpleHTTPRequestHandler, directory=str(export))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            browser({**spec, "url": f"http://127.0.0.1:{server.server_port}/" + spec.get("path", "").lstrip("/")}, folder)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def collect_suite(folder: Path, output: Path) -> None:
+    events: list[str] = []
+    frame = b""
+    for trace in sorted(output.rglob("trace.zip")):
+        with zipfile.ZipFile(trace) as archive:
+            for name in archive.namelist():
+                if not name.endswith(".trace"):
+                    continue
+                for line in archive.read(name).splitlines():
+                    event: Data = json.loads(line)
+                    if event.get("type") == "before" and name != "test.trace":
+                        events.append(str(event.get("method", "")))
+                    if event.get("type") == "screencast-frame":
+                        resource = event.get("file") or ("resources/" + event["sha1"])
+                        frame = archive.read(resource)
+    (folder / "trace.json").write_text(json.dumps(events))
+    if not {"click", "fill", "press", "check", "tap", "selectOption"}.intersection(events):
+        raise ValueError("No real browser interaction in the Playwright trace")
+    if frame:
+        (folder / "screen.jpg").write_bytes(frame)
+    if not frame:
+        raise ValueError("No browser screenshot in the Playwright trace")
+
+
+def suite(folder: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        command = ["node_modules/.bin/playwright", "test", "--trace", "on", "--reporter=line", "--output", tmp]
+        result = subprocess.run(command, check=False)
+        collect_suite(folder, Path(tmp))
+        result.check_returncode()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", type=Path)
+    parser.add_argument("model", type=Path, nargs="?")
+    parser.add_argument("--suite", action="store_true")
     args = parser.parse_args()
-    spec: Data = json.loads(args.model.read_text())
     folder = Path(os.environ["CHECK_ARTIFACTS_DIR"])
     folder.mkdir(parents=True, exist_ok=True)
+    if args.suite:
+        suite(folder)
+        return
+    if not args.model:
+        parser.error("Supply a model or --suite")
+    spec: Data = json.loads(args.model.read_text())
     if spec["driver"] == "browser":
-        browser(spec, folder)
+        if "serve" in spec:
+            serve_export(spec, folder)
+        else:
+            browser(spec, folder)
     else:
         replay(spec, folder, lambda step: observe(spec, step))
 
